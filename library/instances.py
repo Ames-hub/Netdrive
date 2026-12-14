@@ -1,0 +1,285 @@
+from library.database.manage import get_session
+from library.database import tables
+from library import helpers
+import requests
+import shutil
+import math
+import uuid
+import os
+
+ROOT_DIR = os.getcwd()
+config_dir = os.path.join(ROOT_DIR, "settings.json")
+local_machine_id = helpers.get_local_machine_id()
+
+class drive:
+    def __init__(self, directory: str, drive_uuid: str, machine_id: str):
+        self.path = directory
+        self.uuid = drive_uuid
+        self.machine = machine(machine_id)
+        self.online = False
+        self.free = 0
+
+        if self.machine.identifier == local_machine_id:
+            if os.path.isdir(directory):
+                self.online = True
+                self.free = shutil.disk_usage(directory).free
+        elif self.machine.host:
+            # The folder lives on another machine, so ask that machine how much room is left.
+            try:
+                response = requests.get(f"{self.machine.host}/chunk-usage/{self.uuid}", timeout=5)
+                if response.status_code == 200:
+                    self.online = True
+                    self.free = response.json()["free"]
+            except (requests.RequestException, ValueError, KeyError):
+                pass
+
+        self.low_storage = self.free < 15_000_000_000  # Low storage = true if less than 15GB free.
+
+    def get_record(self) -> tables.drive_record:
+        with get_session() as session:
+            record = (
+                session.query(tables.drive_record)
+                .filter(tables.drive_record.directory == self.path)
+                .one_or_none()
+            )
+        return record
+
+    def delete(self, file_id: str):
+        file_path = os.path.join(self.path, file_id)
+
+        if self.machine.identifier == local_machine_id:
+            try:
+                os.remove(file_path)
+                return True
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+
+        try:
+            response = requests.delete(
+                f"{self.machine.host}/chunk/{self.uuid}/{file_id}",
+                timeout=30
+            )
+            # TODO: Make this log if status code is not 200 or 404
+            return response.status_code in (200, 404)
+        except requests.RequestException:
+            return False
+
+    def read(self, file_id: str):
+        file_path = os.path.join(self.path, file_id)
+        if self.machine.identifier == local_machine_id:
+            with open(file_path, "rb") as f:
+                try:
+                    data = f.read()
+                except Exception:
+                    return False
+        else:
+            response = requests.get(f"{self.machine.host}/chunk/{self.uuid}/{file_id}", timeout=30)
+            if response.status_code != 200:
+                return False
+            # TODO: Make this log if status code is not 200
+            return response.content
+        
+        return data
+
+    def write(self, chunk: bytes, file_id: str):
+        """
+        Write a binary piece of data to the drive. Make sure to write down the sequence that you had it write for later reconstruction.
+        """
+        file_path = os.path.join(self.path, file_id)
+        if self.machine.identifier == local_machine_id:
+            with open(file_path, "wb") as f:
+                try:
+                    f.write(chunk)
+                except Exception:
+                    return False
+            success = True
+        else:
+            try:
+                response = requests.post(
+                    f"{self.machine.host}/chunk/{self.uuid}/{file_id}",
+                    data=chunk,
+                    timeout=30
+                )
+            except requests.RequestException:
+                return False
+            # TODO: Make this log if status code is not 200
+            success = response.status_code == 200
+        
+        return success
+
+class array:
+    def __init__(self, drives: list[drive]):
+        self.drives = drives
+        self.accepting_drives = None
+
+    def write_file(self, file: bytes, file_id: str | None = None) -> bool:
+        if not self.drives:
+            return False
+
+        if self.accepting_drives is None:
+            accepting_drives = self.drives.copy()
+
+            while accepting_drives:
+                chunk_size = math.ceil(len(file) / len(accepting_drives))
+                available = [
+                    drive for drive in accepting_drives
+                    if drive.free >= chunk_size
+                ]
+
+                if len(available) == len(accepting_drives):
+                    break
+
+                accepting_drives = available
+
+            self.accepting_drives = accepting_drives
+
+        accepting_drives = self.accepting_drives
+
+        if not accepting_drives:
+            return False
+
+        chunk_size = math.ceil(len(file) / len(accepting_drives))
+
+        if file_id is None:
+            file_id = str(uuid.uuid4())
+
+        write_okays: list[drive] = []
+
+        for i, drive in enumerate(accepting_drives):
+            start = i * chunk_size
+            end = start + chunk_size
+
+            chunk = file[start:end]
+
+            if not drive.write(chunk, file_id=file_id):
+                for successful_drive in write_okays:
+                    successful_drive.delete(file_id)
+
+                return False
+
+            write_okays.append(drive)
+
+        # All chunks were successfully written. We now register their locations in the database.
+        try:
+            with get_session() as session:
+                for sequence, drive in enumerate(write_okays):
+                    record = tables.part_record(
+                        file_id=file_id,
+                        part_sequence=sequence,
+                        location=drive.uuid
+                    )
+                    session.add(record)
+                session.commit()
+        except Exception:
+            # Database registration failed. Clean up the written chunks.
+            for successful_drive in write_okays:
+                successful_drive.delete(file_id)
+
+            return False
+
+        return True
+
+    def read_file(self, file_id: str) -> bytes | None:
+        with get_session() as session:
+            records = (
+                session.query(tables.part_record)
+                .filter_by(file_id=file_id)
+                .order_by(tables.part_record.part_sequence.asc())
+                .all()
+            )
+
+            if not records:
+                return None
+
+            # Copy the information before closing the session.
+            parts = [
+                (record.part_sequence, record.location)
+                for record in records
+            ]
+
+        # Create a lookup table for our available drives.
+        drive_lookup = {
+            drive.uuid: drive
+            for drive in self.drives
+        }
+
+        chunks = []
+
+        for sequence, location in parts:
+            target_drive = drive_lookup.get(location)
+
+            if target_drive is None:
+                return None
+
+            chunk = target_drive.read(file_id)
+
+            if chunk is False or chunk is None:
+                return None
+
+            chunks.append((sequence, chunk))
+
+        # Reconstruct the original file.
+        chunks.sort(key=lambda part: part[0])
+
+        return b"".join(chunk for _, chunk in chunks)
+
+    def delete_file(self, file_id: str) -> bool:
+        with get_session() as session:
+            records = (
+                session.query(tables.part_record)
+                .filter_by(file_id=file_id)
+                .all()
+            )
+
+            if not records:
+                return False
+
+            locations = [record.location for record in records]
+
+        drive_lookup = {
+            drive.uuid: drive
+            for drive in self.drives
+        }
+
+        success = True
+
+        for location in locations:
+            target_drive = drive_lookup.get(location)
+
+            if target_drive is None:
+                success = False
+                continue
+
+            try:
+                if not target_drive.delete(file_id):
+                    success = False
+            except Exception:
+                success = False
+
+        # Only remove database records if every chunk was deleted.
+        if success:
+            with get_session() as session:
+                session.query(tables.part_record) \
+                    .filter_by(file_id=file_id) \
+                    .delete()
+                session.commit()
+
+        return success
+
+class machine:
+    def __init__(self, machine_id: str):
+        self.identifier = machine_id
+        self.record = self.get_data()
+        # Only needed to reach drives on OTHER machines.
+        self.host = self.record.host if self.record else None
+
+    def get_data(self):
+        with get_session() as session:
+            record = (
+                session.query(tables.machine_record)
+                .filter(tables.machine_record.identifier == self.identifier)
+                .one_or_none()
+            )
+        return record

@@ -1,0 +1,40 @@
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import ForeignKey, UniqueConstraint
+from sqlalchemy import (
+    Text,
+    Integer
+)
+
+class Base(DeclarativeBase):
+    pass
+
+class file_record(Base):
+    __tablename__ = "file_records"
+
+    identifier: Mapped[str] = mapped_column(Text, primary_key=True)
+    filename: Mapped[str] = mapped_column(Text)
+    mime_type: Mapped[str] = mapped_column(Text, nullable=False)
+
+class part_record(Base):
+    __tablename__ = "part_records"
+
+    # Part ID is not used.
+    part_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    file_id: Mapped[str] = mapped_column(Text, ForeignKey("file_records.identifier"))
+    # What sequence it is, and thefore in what sequence it should be reconstructed. Lowest = First part of file
+    part_sequence: Mapped[int] = mapped_column(Integer)
+    location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"))
+
+class drive_record(Base):
+    __tablename__ = "drive_records"
+    __table_args__ = (UniqueConstraint("machine_id", "directory"),)
+
+    identifier: Mapped[str] = mapped_column(Text, primary_key=True)
+    machine_id: Mapped[str] = mapped_column(Text)
+    directory: Mapped[str] = mapped_column(Text, unique=True)
+
+class machine_record(Base):
+    __tablename__ = "machine_records"
+
+    identifier: Mapped[str] = mapped_column(Text, primary_key=True)
+    host: Mapped[str] = mapped_column(Text)
