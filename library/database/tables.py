@@ -14,9 +14,12 @@ class file_record(Base):
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     filename: Mapped[str] = mapped_column(Text)
     mime_type: Mapped[str] = mapped_column(Text, nullable=False)
+    # When simulating a file system, this is where it appears.
+    directory: Mapped[str] = mapped_column(Text, default="/", nullable=False)
 
 class part_record(Base):
     __tablename__ = "part_records"
+    __table_args__ = (UniqueConstraint("file_id", "part_sequence"))
 
     # Part ID is not used.
     part_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
