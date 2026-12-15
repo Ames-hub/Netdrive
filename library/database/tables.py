@@ -31,7 +31,7 @@ class drive_record(Base):
 
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     machine_id: Mapped[str] = mapped_column(Text)
-    directory: Mapped[str] = mapped_column(Text, unique=True)
+    directory: Mapped[str] = mapped_column(Text)
 
 class machine_record(Base):
     __tablename__ = "machine_records"

@@ -1,2 +1,4 @@
 settings.json
 venv
+logs
+__pycache__
