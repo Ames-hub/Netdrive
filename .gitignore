@@ -2,3 +2,4 @@ settings.json
 venv
 logs
 __pycache__
+fs
