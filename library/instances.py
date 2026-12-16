@@ -2,12 +2,13 @@ from library.database.manage import get_session
 from library.database import tables
 from library import helpers
 import requests
+import logging
 import shutil
 import math
 import uuid
 import os
 
-ROOT_DIR = os.getcwd()
+ROOT_DIR = helpers.get_root_dir()
 config_dir = os.path.join(ROOT_DIR, "settings.json")
 local_machine_id = helpers.get_local_machine_id()
 
@@ -53,7 +54,8 @@ class drive:
                 return True
             except FileNotFoundError:
                 return True
-            except OSError:
+            except OSError as err:
+                logging.error("OS Error attempting to delete file", exc_info=err)
                 return False
 
         try:
@@ -63,7 +65,8 @@ class drive:
             )
             # TODO: Make this log if status code is not 200 or 404
             return response.status_code in (200, 404)
-        except requests.RequestException:
+        except requests.RequestException as err:
+            logging.error("Error attempting to make remote machine delete file", exc_info=err)
             return False
 
     def read(self, file_id: str):
@@ -72,13 +75,14 @@ class drive:
             with open(file_path, "rb") as f:
                 try:
                     data = f.read()
-                except Exception:
+                except Exception as err:
+                    logging.error("Error attempting to read file", exc_info=err)
                     return False
         else:
             response = requests.get(f"{self.machine.host}/chunk/{self.uuid}/{file_id}", timeout=30)
             if response.status_code != 200:
+                logging.error(f"There was an {response.status_code} error attempting to read a file from a remote machine")
                 return False
-            # TODO: Make this log if status code is not 200
             return response.content
         
         return data
@@ -92,7 +96,8 @@ class drive:
             with open(file_path, "wb") as f:
                 try:
                     f.write(chunk)
-                except Exception:
+                except Exception as err:
+                    logging.error("There was an error attempting to write to write a file to the file system", exc_info=err)
                     return False
             success = True
         else:
@@ -102,7 +107,8 @@ class drive:
                     data=chunk,
                     timeout=30
                 )
-            except requests.RequestException:
+            except requests.RequestException as err:
+                logging.error("Error attempting to make remote machine write file", exc_info=err)
                 return False
             # TODO: Make this log if status code is not 200
             success = response.status_code == 200
@@ -116,6 +122,7 @@ class array:
 
     def write_file(self, file: bytes, file_id: str | None = None) -> bool:
         if not self.drives:
+            logging.warning("No drives have been registered with Netdrive for a write to be done!")
             return False
 
         if self.accepting_drives is None:
@@ -138,6 +145,7 @@ class array:
         accepting_drives = self.accepting_drives
 
         if not accepting_drives:
+            logging.warning("There are no accepting drives for a file write!")
             return False
 
         chunk_size = math.ceil(len(file) / len(accepting_drives))
@@ -154,9 +162,9 @@ class array:
             chunk = file[start:end]
 
             if not drive.write(chunk, file_id=file_id):
+                logging.warning("A Drive write failed when trying to write a file, undoing the write.")
                 for successful_drive in write_okays:
                     successful_drive.delete(file_id)
-
                 return False
 
             write_okays.append(drive)
@@ -172,7 +180,8 @@ class array:
                     )
                     session.add(record)
                 session.commit()
-        except Exception:
+        except Exception as err:
+            logging.error("Error attempting to save the part records of a file", exc_info=err)
             # Database registration failed. Clean up the written chunks.
             for successful_drive in write_okays:
                 successful_drive.delete(file_id)
@@ -207,6 +216,7 @@ class array:
 
         chunks = []
 
+        # TODO: Make this refuse to read a file if any drive is offline (and no data parity exists from which to grab the missing data)
         for sequence, location in parts:
             target_drive = drive_lookup.get(location)
 
@@ -234,6 +244,7 @@ class array:
             )
 
             if not records:
+                logging.warning(f"Attempted to delete a file with ID {file_id} that did not exist in the database.")
                 return False
 
             locations = [record.location for record in records]
@@ -255,7 +266,8 @@ class array:
             try:
                 if not target_drive.delete(file_id):
                     success = False
-            except Exception:
+            except Exception as err:
+                logging.error("Error attempting to delete a file", exc_info=err)
                 success = False
 
         # Only remove database records if every chunk was deleted.

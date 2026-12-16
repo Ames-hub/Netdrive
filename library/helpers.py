@@ -1,17 +1,18 @@
-from library.database.manage import get_session
 from library.database import tables
 import socket
 import uuid
 import json
 import os
 
-ROOT_DIR = os.getcwd()
-config_dir = os.path.join(ROOT_DIR, "settings.json")
+def get_root_dir():
+    # TODO: Figure out how to make this not a relative location read, want absolute paths.
+    with open('settings.json', 'r') as f:
+        data = json.load(f)
+        working_dir = data['working_dir']
+    return working_dir
 
-# Builds the settings file on start
-if not os.path.exists("settings.json"):
-    with open("settings.json", "w") as f:
-        f.write("{}")
+ROOT_DIR = get_root_dir()
+config_dir = os.path.join(ROOT_DIR, "settings.json")
 
 def get_local_machine_id():
     with open(config_dir, "r") as f:
@@ -39,6 +40,7 @@ def guess_host(port: int = 8099) -> str:
 
 def register_machine(host: str) -> bool:
     """ Saves this machine, and the address other machines reach it at, to the database. """
+    from library.database.manage import get_session
     machine_id = get_local_machine_id()
     with get_session() as session:
         record = (
@@ -54,6 +56,7 @@ def register_machine(host: str) -> bool:
     return True
 
 def check_registered():
+    from library.database.manage import get_session
     machine_id = get_local_machine_id()
     with get_session() as session:
         record = (

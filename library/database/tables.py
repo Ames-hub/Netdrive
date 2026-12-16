@@ -2,7 +2,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy import ForeignKey, UniqueConstraint
 from sqlalchemy import (
     Text,
-    Integer
+    Integer,
+    BigInteger
 )
 
 class Base(DeclarativeBase):
@@ -14,12 +15,13 @@ class file_record(Base):
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     filename: Mapped[str] = mapped_column(Text)
     mime_type: Mapped[str] = mapped_column(Text, nullable=False)
-    # When simulating a file system, this is where it appears.
+    # When simulating a file system, this is where it appears. It does not include the file name.
     directory: Mapped[str] = mapped_column(Text, default="/", nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
 
 class part_record(Base):
     __tablename__ = "part_records"
-    __table_args__ = (UniqueConstraint("file_id", "part_sequence"))
+    __table_args__ = (UniqueConstraint("file_id", "part_sequence"),)
 
     # Part ID is not used.
     part_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

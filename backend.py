@@ -1,18 +1,46 @@
+from datetime import datetime
+import logging
+import json
+import os
+
+# Builds the settings file on start
+if not os.path.exists("settings.json"):
+    with open("settings.json", "w") as f:
+        f.write("{}")
+
+# Save where the root directory is
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+with open('settings.json', 'r') as f:
+    data = json.load(f)
+    data['working_dir'] = ROOT_DIR
+
+with open('settings.json', 'w') as f:
+    json.dump(data, f, indent=4)
+
+day = datetime.now().strftime("%Y-%m-%d")
+logging.basicConfig(
+    filename=os.path.abspath(f"logs/{day}.log"),
+    level=logging.INFO,
+    format="{asctime}|{filename}:{lineno}|{levelname}|{message}",
+    style="{",
+)
+
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi import FastAPI, Request, HTTPException
 from library.database.manage import get_session
 from library import instances, helpers, drives
 from library.database import tables, manage
 from library.files import file_record
+from library import filesystem
 from datetime import datetime
 from library import cli
 import mimetypes
-import logging
+import threading
 import asyncio
 import uvicorn
 import shutil
 import sys
-import os
+
 
 if "--setup-db" in sys.argv:
     username = input("DB Username >>> ")
@@ -42,7 +70,8 @@ is_registered = helpers.check_registered()
 if not is_registered:
     if not manage.db_login.get():
         print("Must have set up the database with `backend.py --setup-db` to begin registering this device")
-        sys.exit(0)
+        # TODO: Check if exit code correct
+        sys.exit(1)
 
     suggested = helpers.guess_host()
     host = input(f"Address other machines use to reach this one [{suggested}] >>> ").strip() or suggested
@@ -52,6 +81,7 @@ if not is_registered:
         sys.exit(0)
     else:
         print("Failed to register this machine :(")
+        # TODO: Check if exit code correct
         sys.exit(1)
 
 if "--add-drive" in sys.argv:
@@ -60,12 +90,13 @@ if "--add-drive" in sys.argv:
     path = input(">>> ")
     if not os.path.exists(path):
         print("Netdrive cannot see that file directory, please ensure it does exist.")
-        # TODO: Test exit code correct
+        # TODO: Check if exit code correct
         sys.exit(1)
 
     success = drives.save_drive(drive_path=path, machine_id=helpers.get_local_machine_id())
     if not success:
         print("Failed to save drive!")
+        # TODO: Check if exit code correct
         sys.exit(1)
     else:
         print("Drive saved successfully.")
@@ -91,8 +122,6 @@ logging.basicConfig(
     style="{",
 )
 
-ROOT_DIR = os.getcwd()
-WORKING_DIRS = []
 fastapp = FastAPI()
 APP_PORT = 8099
 
@@ -212,7 +241,14 @@ def store_file(file_id: str, filename: str, file_bytes: bytes):
     # part_records point at this row, so it has to exist before any parts are written.
     mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     with get_session() as session:
-        session.add(tables.file_record(identifier=file_id, filename=filename, mime_type=mime_type))
+        session.add(
+            tables.file_record(
+                identifier=file_id,
+                filename=filename,
+                mime_type=mime_type,
+                size_bytes=len(file_bytes),
+            )
+        )
         session.commit()
 
     try:
@@ -251,10 +287,19 @@ def file_delete(request: Request, file_id: str):
 
     # All parts are gone, so the file record can go too.
     with get_session() as session:
-        session.query(tables.file_record).filter_by(identifier=file_id).delete()
+        session.query(tables.file_record).filter(tables.file_record.identifier == file_id).delete()
         session.commit()
 
     return HTMLResponse("ok", status_code=200)
+
+# Start the FTP server in a separate thread.
+ftp_thread = threading.Thread(
+    target=filesystem.start_server,
+    name="Netdrive FTP",
+    daemon=True
+)
+
+ftp_thread.start()
 
 config = uvicorn.Config(
     fastapp,

@@ -34,7 +34,7 @@ class file_record:
 
     def read(self):
         if not self.exists:
-            return False
+            return None
         return self.array.read_file(self.file_id)
 
     def delete(self):

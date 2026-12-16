@@ -2,12 +2,13 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from library.database.tables import *
+from library import helpers
 import logging
 import time
 import json
 import os
 
-ROOT_DIR = os.getcwd()
+ROOT_DIR = helpers.get_root_dir()
 config_dir = os.path.join(ROOT_DIR, "settings.json")
 
 engine = None

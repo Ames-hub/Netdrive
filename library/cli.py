@@ -4,12 +4,20 @@ Liable to be buggy, but if its not then great. Because I hate doing frontend wor
 
 Netdrive CLI: a keyboard-driven menu for configuring this node.
 """
-import os
+
 import sys
-import json
-import getpass
-import logging
+if __name__ == "__main__":
+    print("You cannot call this file directly. To run the cli, run it through backend.py with `python backend.py --cli`")
+    sys.exit()
+
+from library import helpers
 from typing import Callable
+import subprocess
+import logging
+import getpass
+import json
+import pwd
+import os
 
 # Set to True to force basic text-based menus.
 # Set to False to automatically detect terminal capabilities.
@@ -18,8 +26,9 @@ FALLBACK_MODE = False
 # Everything in the app finds settings.json relative to the current folder, so always work from
 # the folder this file lives in. Otherwise running the CLI from somewhere else would quietly
 # create a second, empty settings.json.
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
-SETTINGS_PATH = os.path.join(os.getcwd(), "settings.json")
+ROOT_DIR = helpers.get_root_dir()
+os.chdir(ROOT_DIR)
+SETTINGS_PATH = os.path.join(ROOT_DIR, "settings.json")
 
 # library.instances reads settings.json the moment it is imported, so the file has to exist first.
 if not os.path.exists(SETTINGS_PATH) or os.path.getsize(SETTINGS_PATH) == 0:
@@ -595,7 +604,6 @@ def remove_drive():
         session.commit()
 
     print("Removed. The folder itself and anything in it were left alone.")
-
 
 # ---------------------------------------------------------------------------
 # Status
