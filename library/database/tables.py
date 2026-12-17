@@ -39,7 +39,8 @@ class drive_record(Base):
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     machine_id: Mapped[str] = mapped_column(Text)
     directory: Mapped[str] = mapped_column(Text)
-    replication: Mapped[bool] = mapped_column(Boolean, )
+    # Whether or not the drive is meant for data parity.
+    replication: Mapped[bool] = mapped_column(Boolean, default=False)
     # TODO: Add a feature for maximum size usage below disk's actual capacity
 
 class machine_record(Base):
