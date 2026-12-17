@@ -17,7 +17,6 @@ from pyftpdlib.log import logger
 from sqlalchemy import or_
 import mimetypes
 import posixpath
-import tempfile
 import logging
 import errno
 import stat
