@@ -1,9 +1,11 @@
 from library.database.manage import get_session
 from library.database import tables
 from library import helpers
+import threading
 import requests
 import logging
 import shutil
+import queue
 import math
 import uuid
 import os
@@ -12,6 +14,7 @@ ROOT_DIR = helpers.get_root_dir()
 config_dir = os.path.join(ROOT_DIR, "settings.json")
 local_machine_id = helpers.get_local_machine_id()
 STREAM_BLOCK_SIZE = 64 * 1024  # Bytes held in RAM at a time while streaming a download.
+DRIVE_RESERVE_BYTES = 2_000_000_000  # Never fill a drive past this much free space.
 
 def read_range(source, start: int, length: int, block_size: int = STREAM_BLOCK_SIZE):
     """
@@ -36,11 +39,13 @@ class drive:
         self.machine = machine(machine_id)
         self.online = False
         self.free = 0
+        self.determine_open_space()
 
+    def determine_open_space(self):
         if self.machine.identifier == local_machine_id:
-            if os.path.isdir(directory):
+            if os.path.isdir(self.path):
                 self.online = True
-                self.free = shutil.disk_usage(directory).free
+                self.free = shutil.disk_usage(self.path).free
         elif self.machine.host:
             # The folder lives on another machine, so ask that machine how much room is left.
             try:
@@ -68,6 +73,7 @@ class drive:
         if self.machine.identifier == local_machine_id:
             try:
                 os.remove(file_path)
+                self.determine_open_space()
                 return True
             except FileNotFoundError:
                 return True
@@ -146,6 +152,7 @@ class drive:
                 except Exception as err:
                     logging.error("There was an error attempting to write to write a file to the file system", exc_info=err)
                     return False
+            self.determine_open_space()
             success = True
         else:
             try:
@@ -174,6 +181,7 @@ class drive:
                 with open(file_path, "wb") as f:
                     for block in blocks:
                         f.write(block)
+                self.determine_open_space()
             except OSError as err:
                 logging.error("There was an error attempting to write a file to the file system", exc_info=err)
 
@@ -199,6 +207,312 @@ class drive:
 
         return response.status_code == 200
 
+class array_writer:
+    """
+    Incrementally writes a file across multiple drives.
+
+    Uses a bounded queue and a background worker so that incoming data
+    can be written directly to local or remote drives without storing
+    the complete upload in memory or on a temporary file.
+    """
+
+    QUEUE_SIZE = 8
+
+    def __init__(self, storage_array: array, file_id: str):
+        self.array = storage_array
+        self.file_id = file_id
+
+        self.drives = [
+            (target_drive, target_drive.free - DRIVE_RESERVE_BYTES)
+            for target_drive in storage_array.drives
+            if target_drive.online
+            and target_drive.free > DRIVE_RESERVE_BYTES
+        ]
+        logging.info(
+            f"Upload {self.file_id}: {len(self.drives)} drives available, %.2f GB total usable capacity",
+            sum(capacity for _, capacity in self.drives) / (1024 ** 3)
+        )
+
+        self.drive_index = 0
+        self.current_drive = None
+        self.remaining_capacity = 0
+
+        self.queue = None
+        self.worker = None
+        self.worker_finished = None
+        self.worker_result = False
+        self.worker_error = None
+
+        self.completed_drives = []
+        self.total_written = 0
+
+        self.finished = False
+        self.aborted = False
+
+        if not self.drives:
+            raise OSError("There are no drives available for a file upload.")
+
+    def _start_drive(self):
+        """
+        Starts writing to the next available drive.
+        """
+        if self.drive_index >= len(self.drives):
+            raise OSError("There is not enough available storage for this upload.")
+
+        target_drive, capacity = self.drives[self.drive_index]
+        logging.info(f"Upload {self.file_id}: selecting drive {target_drive.uuid} with %.2f GB available", capacity / (1024 ** 3))
+
+        self.current_drive = target_drive
+        self.remaining_capacity = capacity
+
+        self.queue = queue.Queue(maxsize=self.QUEUE_SIZE)
+        self.worker_finished = threading.Event()
+        self.worker_result = False
+        self.worker_error = None
+
+        self.worker = threading.Thread(
+            target=self._write_worker,
+            daemon=True
+        )
+        self.worker.start()
+
+    def _queue_blocks(self):
+        """
+        Generator consumed by drive.write_stream().
+        """
+        while True:
+            block = self.queue.get()
+
+            try:
+                if block is None:
+                    return
+
+                yield block
+            finally:
+                self.queue.task_done()
+
+    def _write_worker(self):
+        """
+        Sends queued blocks to the current drive.
+        """
+        blocks = self._queue_blocks()
+
+        try:
+            self.worker_result = self.current_drive.write_stream(
+                blocks,
+                file_id=self.file_id
+            )
+
+        except Exception as err:
+            self.worker_error = err
+            logging.error(
+                "An error occurred while writing an upload to a drive.",
+                exc_info=err
+            )
+
+        finally:
+            blocks.close()
+
+            # Release any blocks that were queued but never consumed.
+            while True:
+                try:
+                    self.queue.get_nowait()
+                    self.queue.task_done()
+                except queue.Empty:
+                    break
+
+            self.worker_finished.set()
+
+    def _enqueue(self, block):
+        """
+        Adds a block to the queue, applying backpressure if the drive
+        cannot consume data quickly enough.
+        """
+        while True:
+            if self.worker_finished.is_set():
+                if self.worker_error:
+                    raise OSError("The drive encountered an error during upload.") from self.worker_error
+
+                if not self.worker_result:
+                    raise OSError("The drive failed to write the upload.")
+
+                raise OSError("The drive stopped accepting upload data unexpectedly.")
+
+            try:
+                self.queue.put(block, timeout=0.1)
+                return
+            except queue.Full:
+                continue
+
+    def _finish_drive(self):
+        """
+        Finishes the current drive's portion and waits for its write to complete.
+        """
+        if self.current_drive is None:
+            return
+
+        target_drive = self.current_drive
+
+        if not self.worker_finished.is_set():
+            self._enqueue(None)
+
+        self.worker.join()
+
+        if self.worker_error:
+            raise OSError("The drive encountered an error during upload.") from self.worker_error
+
+        if not self.worker_result:
+            raise OSError("The drive failed to write its portion of the upload.")
+
+        self.completed_drives.append(target_drive)
+
+        self.current_drive = None
+        self.remaining_capacity = 0
+        self.queue = None
+        self.worker = None
+        self.worker_finished = None
+
+        self.drive_index += 1
+
+    def write(self, data: bytes) -> int:
+        """
+        Accepts incoming file data and distributes it across available drives.
+        """
+        if self.finished or self.aborted:
+            raise ValueError("Cannot write to a closed upload.")
+
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError("Upload data must be bytes-like.")
+
+        data = memoryview(data)
+        written = 0
+
+        try:
+            while written < len(data):
+
+                if self.current_drive is None:
+                    self._start_drive()
+
+                amount = min(
+                    len(data) - written,
+                    self.remaining_capacity,
+                    STREAM_BLOCK_SIZE
+                )
+
+                if amount <= 0:
+                    self._finish_drive()
+                    continue
+
+                block = bytes(data[written:written + amount])
+
+                self._enqueue(block)
+
+                written += amount
+                self.total_written += amount
+                self.remaining_capacity -= amount
+
+                if self.remaining_capacity == 0:
+                    self._finish_drive()
+
+            return written
+
+        except Exception:
+            self.abort()
+            raise
+
+    def flush(self):
+        """
+        Checks for errors reported by the storage worker.
+
+        Pending data is completed by finish().
+        """
+        if self.finished or self.aborted:
+            return
+
+        if self.worker_finished and self.worker_finished.is_set():
+            if self.worker_error:
+                raise OSError("The drive encountered an error during upload.") from self.worker_error
+
+            if not self.worker_result:
+                raise OSError("The drive failed to write the upload.")
+
+    def finish(self) -> bool:
+        """
+        Completes the physical upload.
+
+        Database registration is deliberately handled separately by
+        NetdriveFilesystem.save_file(), so file metadata and part records
+        can be committed together in one transaction.
+        """
+        if self.finished:
+            return True
+
+        if self.aborted:
+            raise ValueError("Cannot finish an aborted upload.")
+
+        try:
+            # Empty files still need a physical chunk.
+            if self.total_written == 0 and not self.completed_drives:
+                self._start_drive()
+
+            if self.current_drive is not None:
+                self._finish_drive()
+
+            # All physical writes succeeded. Database registration happens
+            # later, alongside the file metadata transaction.
+            self.finished = True
+            return True
+
+        except Exception as err:
+            logging.error(
+                "Failed to finalize a distributed file upload.",
+                exc_info=err
+            )
+
+            self.abort()
+            raise OSError("Failed to finalize the uploaded file.") from err
+
+    def abort(self):
+        """
+        Stops the upload and deletes all chunks written so far.
+        """
+        if self.finished or self.aborted:
+            return
+
+        self.aborted = True
+
+        # Stop the active worker before deleting its physical file.
+        if self.current_drive is not None:
+            target_drive = self.current_drive
+
+            try:
+                if self.worker and self.worker.is_alive():
+                    if not self.worker_finished.is_set():
+                        try:
+                            self.queue.put(None, timeout=1)
+                        except queue.Full:
+                            pass
+
+                    self.worker.join()
+
+            except Exception as err:
+                logging.error("Error stopping upload worker.", exc_info=err)
+
+            try:
+                target_drive.delete(self.file_id)
+            except Exception as err:
+                logging.error("Error deleting incomplete upload.", exc_info=err)
+
+        # Remove every successfully completed portion.
+        for target_drive in self.completed_drives:
+            try:
+                target_drive.delete(self.file_id)
+            except Exception as err:
+                logging.error("Error deleting incomplete upload.", exc_info=err)
+
+        self.current_drive = None
+        self.completed_drives.clear()
+
 class array:
     def __init__(self, drives: list[drive]):
         self.drives = drives
@@ -216,7 +530,7 @@ class array:
                 chunk_size = math.ceil(len(file) / len(accepting_drives))
                 available = [
                     drive for drive in accepting_drives
-                    if drive.free >= chunk_size
+                    if drive.free - DRIVE_RESERVE_BYTES >= chunk_size
                 ]
 
                 if len(available) == len(accepting_drives):
@@ -289,7 +603,7 @@ class array:
             chunk_size = math.ceil(size / len(accepting_drives))
             available = [
                 target_drive for target_drive in accepting_drives
-                if target_drive.free >= chunk_size
+                if target_drive.free - DRIVE_RESERVE_BYTES >= chunk_size
             ]
 
             if len(available) == len(accepting_drives):
@@ -474,6 +788,21 @@ class array:
                 session.commit()
 
         return success
+
+    def create_writer(self, file_id: str | None = None):
+        """
+        Creates a streaming writer for a new file.
+
+        Data is written directly to the registered drives without creating
+        a temporary file or requiring the final file size.
+        """
+        if not self.drives:
+            raise OSError("No drives have been registered with Netdrive!")
+
+        if file_id is None:
+            file_id = str(uuid.uuid4())
+
+        return array_writer(self, file_id)
 
 class machine:
     def __init__(self, machine_id: str):

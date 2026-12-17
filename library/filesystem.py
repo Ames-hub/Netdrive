@@ -40,67 +40,98 @@ FTP_PASSIVE_PORTS = range(30000, 30100)
 # Every upload needs as much free space here as the size of the file.
 UPLOAD_TEMP_DIR = None
 
+
 class upload_buffer(io.RawIOBase):
     """
-    Buffers an uploaded file in a temporary file on disk instead of in RAM. Nothing is saved on close;
-    the FTP handler commits it only after pyftpdlib reports a complete transfer.
+    Streams an uploaded file directly into Netdrive's distributed storage.
+    Nothing is registered as a completed file until the FTP transfer succeeds.
     """
 
-    def __init__(self, filesystem, path, initial_blocks=None):
-        """
-        Creates the temporary file. initial_blocks is an optional generator of bytes used to
-        pre-fill it when appending to or resuming an existing file.
-        """
+    def __init__(self, filesystem, path):
         super().__init__()
 
         self.filesystem = filesystem
         self.path = path
         self.name = path
-        self.file = None
-        self.file = tempfile.TemporaryFile(dir=UPLOAD_TEMP_DIR)
 
-        if initial_blocks is not None:
-            try:
-                for block in initial_blocks:
-                    self.file.write(block)
-            except BaseException:
-                self.file.close()
-                raise
+        # Give this upload its own identifier. Existing files remain untouched
+        # until the new upload has completed successfully.
+        self.file_id = str(uuid.uuid4())
+        self.file = file_record(self.file_id)
+
+        self.writer = self.file.array.create_writer(self.file_id)
+
+        self.position = 0
+        self.committed = False
+        self.failed = False
 
     def readable(self):
-        return True
+        return False
 
     def writable(self):
         return True
 
     def seekable(self):
-        return True
+        return False
 
     def tell(self):
-        return self.file.tell()
-
-    def seek(self, offset, whence=io.SEEK_SET):
-        return self.file.seek(offset, whence)
-
-    def read(self, size=-1):
-        return self.file.read(size)
+        return self.position
 
     def write(self, data):
-        return self.file.write(data)
+        if self.closed:
+            raise ValueError("Cannot write to a closed upload.")
+
+        if self.committed or self.failed:
+            raise ValueError("Cannot write to a completed or failed upload.")
+
+        try:
+            written = self.writer.write(data)
+            self.position += written
+            return written
+
+        except Exception:
+            self.failed = True
+            raise
 
     def flush(self):
-        if not self.closed and self.file is not None:
-            self.file.flush()
+        # Don't allow ended states
+        if self.closed or self.failed or self.committed:
+            return
+
+        self.writer.flush()
+
+    def finish(self):
+        """
+        Completes the distributed storage write.
+        Database metadata is committed separately by save_file().
+        """
+        if self.failed:
+            raise OSError("Cannot finish a failed upload.")
+
+        if not self.writer.finish():
+            raise OSError("Could not finish distributed upload.")
+
+    def abort(self):
+        """
+        Discards an incomplete upload and its distributed chunks.
+        """
+        if self.committed:
+            return
+
+        self.failed = True
+        self.writer.abort()
 
     def close(self):
         """
-        Closes the buffer and deletes the temporary file.
+        Aborts the upload unless save_file() successfully committed it.
         """
-        if not self.closed:
-            super().close()
+        if self.closed:
+            return
 
-            if self.file is not None:
-                self.file.close()
+        if not self.committed:
+            self.abort()
+
+        super().close()
 
 class download_stream(io.RawIOBase):
     """
@@ -577,56 +608,34 @@ class NetdriveFilesystem(AbstractedFS):
         completes. Writing is rejected if the target is a directory or its
         parent directory does not exist.
         """
-
         filename = self.normalize(filename)
 
         writing = any(flag in mode for flag in ("w", "a", "+"))
 
         if writing:
-
             if self.isdir(filename):
                 raise OSError(errno.EISDIR, "Is a directory", filename)
 
             if not self.isdir(self.parent(filename)):
                 raise OSError(errno.ENOENT, "Parent directory missing", filename)
 
-        # Resumed upload (REST + STOR) arrives as "r+b".
-        if "r" in mode and "+" in mode:
-
-            blocks = (
-                self.stream_file(filename)
-                if self.isfile(filename)
-                else None
+        # Resumed uploads and append are not supported by the streaming writer.
+        if "a" in mode or "+" in mode:
+            raise OSError(
+                errno.EOPNOTSUPP,
+                "Append and resumed uploads are not supported",
+                filename
             )
-
-            buffer = upload_buffer(self, filename, blocks)
-            buffer.seek(0, io.SEEK_END)
-            self.uploads[filename] = buffer
-
-            return buffer
 
         if "r" in mode:
-            return download_stream(filename, lambda: self.stream_file(filename))
-
-        if "w" in mode:
-
-            buffer = upload_buffer(self, filename)
-            self.uploads[filename] = buffer
-
-            return buffer
-
-        if "a" in mode:
-
-            blocks = (
-                self.stream_file(filename)
-                if self.isfile(filename)
-                else None
+            return download_stream(
+                filename,
+                lambda: self.stream_file(filename)
             )
 
-            buffer = upload_buffer(self, filename, blocks)
-            buffer.seek(0, io.SEEK_END)
+        if "w" in mode:
+            buffer = upload_buffer(self, filename)
             self.uploads[filename] = buffer
-
             return buffer
 
         raise OSError(errno.EINVAL, "Unsupported file mode", filename)
@@ -637,14 +646,11 @@ class NetdriveFilesystem(AbstractedFS):
 
     def save_file(self, path, source):
         """
-        Responsible for permanently storing an uploaded file. Validates the
-        name, path, and parent directory; reuses the existing identifier (after
-        deleting the old stored chunks) when overwriting, or creates a new
-        database record when the file is new; then writes the contents through
-        Netdrive's storage backend. If that write fails, the record is removed
-        so no broken entry is left behind, and EIO is raised.
-        """
+        Finalizes an upload that has already been streamed into distributed storage.
 
+        File metadata and part records are committed together. If that transaction
+        fails, the new physical chunks are removed and the previous file is preserved.
+        """
         path = self.normalize(path)
 
         directory = self.parent(path)
@@ -659,81 +665,151 @@ class NetdriveFilesystem(AbstractedFS):
         if not self.isdir(directory):
             raise OSError(errno.ENOENT, "Directory not found", directory)
 
-        # Work out the upload's size by seeking, without reading it into memory.
-        source.seek(0, io.SEEK_END)
         size = source.tell()
-        source.seek(0)
+        new_file_id = source.file_id
 
-        existing = self.get_record(path)
+        # Complete all physical writes before touching the database.
+        source.finish()
 
-        # Reuse an existing identifier when overwriting.
-        if existing is not None:
+        old_file_id = None
+        old_locations = []
 
-            file_id = existing.identifier
-            file = file_record(file_id)
-
-            # Remove the previous stored chunks.
-            if file.exists:
-                if not file.delete():
-                    raise OSError(errno.EIO, "Could not replace existing file", path)
-
-            # The stored size is about to change, so update it too.
-            with get_session() as session:
-                db_record = (
-                    session.query(tables.file_record)
-                    .filter(tables.file_record.identifier == file_id)
-                    .one_or_none()
-                )
-
-                if db_record is not None:
-                    db_record.size_bytes = size
-                    session.commit()
-
-        else:
-
-            file_id = str(uuid.uuid4())
-
-            mime_type = (
-                mimetypes.guess_type(filename)[0]
-                or "application/octet-stream"
-            )
-
-            # Create the database record first.
+        try:
             with get_session() as session:
 
-                record = tables.file_record(
-                    identifier=file_id,
-                    filename=filename,
-                    mime_type=mime_type,
-                    directory=directory,
-                    size_bytes=size
-                )
-
-                session.add(record)
-                session.commit()
-
-        # Store the actual contents
-        file = file_record(file_id)
-        write_okay = file.write_stream(source, size)
-
-        if not write_okay:
-
-            # Either way the record no longer points at usable data
-            # (new file: never written; overwrite: old chunks already deleted), so we drop it.
-            with get_session() as session:
+                # Look up the current file inside the transaction.
+                # This avoids relying on a potentially stale record.
                 record = (
                     session.query(tables.file_record)
                     .filter(
-                        tables.file_record.identifier == file_id
+                        tables.file_record.filename == filename,
+                        tables.file_record.directory == directory
                     )
                     .one_or_none()
                 )
 
-                if record is not None:
-                    session.delete(record)
-                    session.commit()
+                mime_type = (
+                    mimetypes.guess_type(filename)[0]
+                    or "application/octet-stream"
+                )
 
-            raise OSError(errno.EIO, "Could not write file", path)
+                if record is not None:
+                    old_file_id = record.identifier
+
+                    # Remember where the old physical chunks live.
+                    old_parts = (
+                        session.query(tables.part_record)
+                        .filter(
+                            tables.part_record.file_id == old_file_id
+                        )
+                        .all()
+                    )
+
+                    old_locations = [
+                        part.location for part in old_parts
+                    ]
+
+                    # Remove old part records before changing the file ID.
+                    # This respects the foreign key constraint.
+                    session.query(tables.part_record).filter(
+                        tables.part_record.file_id == old_file_id
+                    ).delete(synchronize_session=False)
+
+                    # Point the existing file entry at the new upload.
+                    record.identifier = new_file_id
+                    record.size_bytes = size
+                    record.mime_type = mime_type
+
+                    session.flush()
+
+                else:
+                    # Create the file metadata first.
+                    record = tables.file_record(
+                        identifier=new_file_id,
+                        filename=filename,
+                        mime_type=mime_type,
+                        directory=directory,
+                        size_bytes=size
+                    )
+
+                    session.add(record)
+                    session.flush()
+
+                # Register every successfully written physical chunk.
+                for sequence, target_drive in enumerate(
+                    source.writer.completed_drives
+                ):
+                    session.add(
+                        tables.part_record(
+                            file_id=new_file_id,
+                            part_sequence=sequence,
+                            location=target_drive.uuid
+                        )
+                    )
+
+                # Metadata and all chunk locations become visible together.
+                session.commit()
+
+        except Exception:
+            logging.exception(
+                "Database registration failed for upload %s",
+                new_file_id
+            )
+
+            # The database transaction rolled back. Remove the new physical
+            # chunks directly, because their part records were not committed.
+            for target_drive in source.writer.completed_drives:
+                try:
+                    if not target_drive.delete(new_file_id):
+                        logging.error(
+                            "Could not clean up failed upload chunk %s on drive %s",
+                            new_file_id,
+                            target_drive.uuid
+                        )
+                except Exception:
+                    logging.exception(
+                        "Error cleaning up failed upload %s on drive %s",
+                        new_file_id,
+                        target_drive.uuid
+                    )
+
+            source.failed = True
+            raise
+
+        # The new upload is now committed. Closing its buffer must not abort it.
+        source.committed = True
+
+        # Only now is it safe to delete the old physical chunks.
+        if old_file_id is not None:
+            drive_lookup = {
+                target_drive.uuid: target_drive
+                for target_drive in source.writer.array.drives
+            }
+
+            for location in old_locations:
+                target_drive = drive_lookup.get(location)
+
+                if target_drive is None:
+                    logging.warning(
+                        "Cannot remove old chunk %s: drive %s is unavailable",
+                        old_file_id,
+                        location
+                    )
+                    continue
+
+                try:
+                    if not target_drive.delete(old_file_id):
+                        logging.warning(
+                            "Could not remove old chunk %s from drive %s",
+                            old_file_id,
+                            location
+                        )
+                except Exception:
+                    logging.exception(
+                        "Error removing old chunk %s from drive %s",
+                        old_file_id,
+                        location
+                    )
 
     # ---------------------------------------------------------
     # File deletion
@@ -1016,9 +1092,13 @@ class NetdriveDTPHandler(DTPHandler):
             try:
                 buffer.flush()
                 buffer.filesystem.save_file(buffer.path, buffer)
-
-            except Exception as error:
-                print(f"Failed to save {buffer.path}: {error}")
+            except Exception:
+                logging.exception(
+                    "Failed to save upload: path=%s, file_id=%s, bytes_received=%s",
+                    buffer.path,
+                    buffer.file_id,
+                    buffer.tell()
+                )
 
                 self.transfer_finished = False
                 self._resp = (

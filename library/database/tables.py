@@ -26,10 +26,10 @@ class part_record(Base):
 
     # Part ID is not used.
     part_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    file_id: Mapped[str] = mapped_column(Text, ForeignKey("file_records.identifier"))
+    file_id: Mapped[str] = mapped_column(Text, ForeignKey("file_records.identifier"), nullable=False)
     # What sequence it is, and thefore in what sequence it should be reconstructed. Lowest = First part of file
     part_sequence: Mapped[int] = mapped_column(Integer)
-    location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"))
+    location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"), nullable=False)
 
 class drive_record(Base):
     __tablename__ = "drive_records"
