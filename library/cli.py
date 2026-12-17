@@ -10,7 +10,7 @@ if __name__ == "__main__":
     print("You cannot call this file directly. To run the cli, run it through backend.py with `python backend.py --cli`")
     sys.exit()
 
-from library import helpers
+from library import helpers, storage
 from typing import Callable
 import logging
 import getpass
@@ -48,7 +48,7 @@ logging.basicConfig(
 
 import requests
 from library.database import manage, tables
-from library import drives as drive_conf, instances, helpers
+from library import drives as drive_conf, helpers
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +490,7 @@ def machine_names() -> dict[str, str]:
 def check_drive(drive_id: str, path: str, machine_id: str) -> tuple[bool, int]:
     """Returns (is it online, bytes free). Remote drives are asked over the network."""
     try:
-        drive = instances.drive(path, drive_id, machine_id)
+        drive = storage.drive(path, drive_id, machine_id)
     except Exception:
         logging.exception("Couldn't check drive %s", drive_id)
         return False, 0

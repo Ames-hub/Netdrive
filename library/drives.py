@@ -1,6 +1,6 @@
 from library.database.manage import get_session
 from library.database import tables
-from library import instances
+from library import storage
 import uuid
 
 def save_drive(drive_path: str, machine_id: str) -> str:
@@ -26,10 +26,10 @@ def save_drive(drive_path: str, machine_id: str) -> str:
 
     return drive_id
 
-def get_drives() -> list[instances.drive]:
+def get_drives() -> list[storage.drive]:
     with get_session() as session:
         records = session.query(tables.drive_record).all()
         # Copy the values out before the session closes.
         rows = [(r.directory, r.identifier, r.machine_id) for r in records]
 
-    return [instances.drive(path, drive_uuid, machine_id) for path, drive_uuid, machine_id in rows]
+    return [storage.drive(path, drive_uuid, machine_id) for path, drive_uuid, machine_id in rows]

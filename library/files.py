@@ -1,4 +1,4 @@
-from library import instances, drives as drive_conf
+from library import drives as drive_conf, storage
 from library.database.manage import get_session
 from library.database import tables
 import mimetypes
@@ -7,7 +7,7 @@ class file_record:
     def __init__(self, file_id:str, ):
         self.file_id = file_id
         all_drives = drive_conf.get_drives()
-        self.array = instances.array(all_drives)
+        self.array = storage.array(all_drives)
         self.record = self.get_record()
         if not self.record:
             self.filename = None
@@ -30,7 +30,7 @@ class file_record:
     def write(self, file: bytes):
         if not self.exists:
             self.exists = True
-        return self.array.write_file(file, self.file_id)
+        return self.array.writes_file(file, self.file_id)
 
     def read(self):
         if not self.exists:

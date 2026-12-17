@@ -33,7 +33,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Streamin
 from fastapi import FastAPI, Request, HTTPException
 from library.database.manage import get_session
 from starlette.requests import ClientDisconnect
-from library import instances, helpers, drives
+from library import helpers, drives, storage
 from library.database import tables, manage
 from library.files import file_record
 from library import filesystem
@@ -150,7 +150,7 @@ def local_drive_path(drive_id: str) -> str:
         machine_id = record.machine_id
         directory = record.directory
 
-    if machine_id != instances.local_machine_id:
+    if machine_id != storage.local_machine_id:
         raise HTTPException(400, "That drive is not on this machine.")
 
     return directory

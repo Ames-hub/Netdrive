@@ -3,7 +3,8 @@ from sqlalchemy import ForeignKey, UniqueConstraint
 from sqlalchemy import (
     Text,
     Integer,
-    BigInteger
+    BigInteger,
+    Boolean
 )
 
 class Base(DeclarativeBase):
@@ -38,6 +39,8 @@ class drive_record(Base):
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     machine_id: Mapped[str] = mapped_column(Text)
     directory: Mapped[str] = mapped_column(Text)
+    replication: Mapped[bool] = mapped_column(Boolean, )
+    # TODO: Add a feature for maximum size usage below disk's actual capacity
 
 class machine_record(Base):
     __tablename__ = "machine_records"
