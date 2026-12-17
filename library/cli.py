@@ -12,11 +12,9 @@ if __name__ == "__main__":
 
 from library import helpers
 from typing import Callable
-import subprocess
 import logging
 import getpass
 import json
-import pwd
 import os
 
 # Set to True to force basic text-based menus.
@@ -34,6 +32,10 @@ SETTINGS_PATH = os.path.join(ROOT_DIR, "settings.json")
 if not os.path.exists(SETTINGS_PATH) or os.path.getsize(SETTINGS_PATH) == 0:
     with open(SETTINGS_PATH, "w") as f:
         json.dump({}, f, indent=4)
+
+with open(SETTINGS_PATH, "r") as f:
+    data = json.load(f)
+    FORCE_SQLITE = data['force-sqlite']
 
 # Send the library's log messages to a file so they don't scribble over the menus.
 os.makedirs("logs", exist_ok=True)
@@ -236,9 +238,13 @@ def db_ready(force: bool = False) -> bool:
     _db_ok = False
 
     try:
-        details = manage.db_login.get()
+        if FORCE_SQLITE:
+            url = manage.sqlite_url()
+        else:
+            details = manage.db_login.get()
+            url = manage.postgres_url(details)
 
-        if not manage.wait_for_db(manage.postgres_url(details), retries=1, delay=0):
+        if not manage.wait_for_db(url, retries=1, delay=0):
             return False
 
         tables.Base.metadata.create_all(bind=manage.engine)

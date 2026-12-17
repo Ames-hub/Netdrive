@@ -13,8 +13,12 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 with open('settings.json', 'r') as f:
     data = json.load(f)
     data['working_dir'] = ROOT_DIR
+    force_sqlite = data.get('force-sqlite', None)
 
 with open('settings.json', 'w') as f:
+    if force_sqlite is None:
+        force_sqlite = False
+        data['force-sqlite'] = False
     json.dump(data, f, indent=4)
 
 day = datetime.now().strftime("%Y-%m-%d")
@@ -25,9 +29,10 @@ logging.basicConfig(
     style="{",
 )
 
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse
 from fastapi import FastAPI, Request, HTTPException
 from library.database.manage import get_session
+from starlette.requests import ClientDisconnect
 from library import instances, helpers, drives
 from library.database import tables, manage
 from library.files import file_record
@@ -36,11 +41,11 @@ from datetime import datetime
 from library import cli
 import mimetypes
 import threading
+import tempfile
 import asyncio
 import uvicorn
 import shutil
 import sys
-
 
 if "--setup-db" in sys.argv:
     username = input("DB Username >>> ")
@@ -68,7 +73,7 @@ if "--setup-db" in sys.argv:
 is_registered = helpers.check_registered()
 
 if not is_registered:
-    if not manage.db_login.get():
+    if not manage.db_login.get() and not force_sqlite:
         print("Must have set up the database with `backend.py --setup-db` to begin registering this device")
         # TODO: Check if exit code correct
         sys.exit(1)
@@ -164,13 +169,17 @@ def chunk_path(drive_id: str, file_id: str) -> str:
 async def chunk_write(request: Request, drive_id: str, file_id: str):
     """ Store ONE chunk on one of this machine's drives. """
     path = chunk_path(drive_id, file_id)
-    chunk = await request.body()  # An empty chunk is valid (tiny files split across many drives).
-
+    # An empty chunk is valid (tiny files split across many drives).
     try:
         with open(path, "wb") as f:
-            f.write(chunk)
-    except OSError as err:
-        logging.error(f"Chunk write failed for {path}: {err}")
+            async for block in request.stream():
+                await asyncio.to_thread(f.write, block)
+    except (ClientDisconnect, OSError) as err:
+        logging.error(f"Chunk write failed for {path}: {err!r}")
+        try:
+            os.remove(path)
+        except OSError:
+            pass
         raise HTTPException(500, "Failed to write chunk.")
 
     return HTMLResponse("ok", status_code=200)
@@ -180,16 +189,10 @@ def chunk_read(request: Request, drive_id: str, file_id: str):
     """ Return ONE chunk from one of this machine's drives. """
     path = chunk_path(drive_id, file_id)
 
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except FileNotFoundError:
+    if not os.path.isfile(path):
         raise HTTPException(404, "Chunk not found.")
-    except OSError as err:
-        logging.error(f"Chunk read failed for {path}: {err}")
-        raise HTTPException(500, "Failed to read chunk.")
 
-    return Response(content=data, status_code=200, media_type="application/octet-stream")
+    return FileResponse(path, media_type="application/octet-stream")
 
 @fastapp.delete("/chunk/{drive_id}/{file_id}")
 def chunk_delete(request: Request, drive_id: str, file_id: str):
@@ -226,13 +229,18 @@ def file_give(request: Request, file_id: str):
     if not file.exists:
         raise HTTPException(404, "No such file.")
 
-    full_file = file.read()
-    if full_file is None:
+    blocks = file.stream()
+    if blocks is None:
         raise HTTPException(500, "Could not read every part of the file.")
 
-    return Response(content=full_file, status_code=200, media_type=file.mime_type)
+    return StreamingResponse(
+        blocks,
+        status_code=200,
+        media_type=file.mime_type,
+        headers={"Content-Length": str(file.record.size_bytes)}
+    )
 
-def store_file(file_id: str, filename: str, file_bytes: bytes):
+def store_file(file_id: str, filename: str, source, size: int):
     """ Blocking half of an upload. Runs in a worker thread so the event loop stays free. """
     file = file_record(file_id)
     if file.exists:
@@ -246,13 +254,13 @@ def store_file(file_id: str, filename: str, file_bytes: bytes):
                 identifier=file_id,
                 filename=filename,
                 mime_type=mime_type,
-                size_bytes=len(file_bytes),
+                size_bytes=size,
             )
         )
         session.commit()
 
     try:
-        success = file.write(file=file_bytes)
+        success = file.write_stream(source, size)
     except Exception:
         logging.exception(f"Upload of {file_id} raised while writing parts.")
         success = False
@@ -269,11 +277,22 @@ def store_file(file_id: str, filename: str, file_bytes: bytes):
 @fastapp.post("/receive-file/{file_id}/{filename}")
 async def file_receive(request: Request, file_id: str, filename: str):
     """ Receive a whole file from a client, split it across the drives and record it. """
-    file_bytes = await request.body()
-    if not file_bytes:
-        raise HTTPException(400, "No file bytes found in request body.")
+    upload = tempfile.TemporaryFile()
+    size = 0
 
-    return await asyncio.to_thread(store_file, file_id, filename, file_bytes)
+    try:
+        async for block in request.stream():
+            size += len(block)
+            await asyncio.to_thread(upload.write, block)
+
+        if size == 0:
+            raise HTTPException(400, "No file bytes found in request body.")
+
+        return await asyncio.to_thread(store_file, file_id, filename, upload, size)
+    except ClientDisconnect:
+        raise HTTPException(400, "Client disconnected during upload.")
+    finally:
+        upload.close()
 
 @fastapp.delete("/delete-file/{file_id}")
 def file_delete(request: Request, file_id: str):

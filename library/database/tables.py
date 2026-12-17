@@ -11,6 +11,7 @@ class Base(DeclarativeBase):
 
 class file_record(Base):
     __tablename__ = "file_records"
+    __table_args__ = (UniqueConstraint("filename", "directory"),)  # Cannot have two files named the same thing at the same location
 
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     filename: Mapped[str] = mapped_column(Text)

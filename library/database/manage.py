@@ -3,13 +3,25 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from library.database.tables import *
 from library import helpers
+from pathlib import Path
 import logging
 import time
 import json
 import os
 
+SQLITE_PATH = Path("./netdrive.sqlite")
 ROOT_DIR = helpers.get_root_dir()
 config_dir = os.path.join(ROOT_DIR, "settings.json")
+
+with open(config_dir, "r") as f:
+    data = json.load(f)
+
+# Ensure the data exists
+force_sqlite = data.get('force-sqlite')
+if force_sqlite is None:
+    with open(config_dir, "w") as f:
+        data['force-sqlite'] = False
+        json.dump(data, f, indent=4)
 
 engine = None
 SessionLocal = None
@@ -54,6 +66,9 @@ def postgres_url(details: dict) -> str:
         f"/{details['dbname']}"
     )
 
+def sqlite_url() -> str:
+    return f"sqlite:///{SQLITE_PATH.absolute()}"
+
 def wait_for_db(url: str, retries: int = 30, delay: int = 2) -> bool:
     global engine, SessionLocal
 
@@ -76,16 +91,19 @@ def wait_for_db(url: str, retries: int = 30, delay: int = 2) -> bool:
     logging.error("Database never became reachable.")
     return False
 
-def initialize() -> bool:
-    db_details = db_login.get()
-    if not db_details:
-        raise ConnectionAbortedError("No DB Details to connect with! Run `backend.py --setup-db` to fix this!")
-    url = postgres_url(db_details)
+def initialize() -> bool:   
+    if force_sqlite is True:
+        url = sqlite_url()
+    else:
+        db_details = db_login.get()
+        if not db_details:
+            raise ConnectionAbortedError("No DB Details to connect with! Run `backend.py --setup-db` to fix this!")
+        url = postgres_url(db_details)
 
     if not wait_for_db(url):
-        logging.error("PostgreSQL connection failed.")
+        logging.error("Database connection failed.")
         return False
 
     Base.metadata.create_all(bind=engine)
-    logging.info("PostgreSQL Database ready and schema upgraded.")
+    logging.info("Database ready and schema upgraded.")
     return True

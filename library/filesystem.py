@@ -6,16 +6,19 @@ It pulls together what the file system would look like if it were a traditional 
 and shows the FTP Peer those files and folders.
 """
 
+from pyftpdlib.handlers import FTPHandler, DTPHandler
 from pyftpdlib.authorizers import DummyAuthorizer
 from library.database.manage import get_session
 from pyftpdlib.servers import ThreadedFTPServer
 from pyftpdlib.filesystems import AbstractedFS
-from pyftpdlib.handlers import FTPHandler
 from library.files import file_record
 from library.database import tables
+from pyftpdlib.log import logger
 from sqlalchemy import or_
 import mimetypes
 import posixpath
+import tempfile
+import logging
 import errno
 import stat
 import time
@@ -33,44 +36,153 @@ FTP_PASSWORD = "netdrive"
 
 # TODO: Make this modifiable via cli
 FTP_PASSIVE_PORTS = range(30000, 30100)
-MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+# Where in-progress uploads are kept on disk. None means the system temp folder.
+# Every upload needs as much free space here as the size of the file.
+UPLOAD_TEMP_DIR = None
 
-class upload_buffer(io.BytesIO):
+class upload_buffer(io.RawIOBase):
     """
-    Buffers an uploaded file. Nothing is saved on close; the FTP handler
-    commits it only after pyftpdlib reports a complete transfer.
+    Buffers an uploaded file in a temporary file on disk instead of in RAM. Nothing is saved on close;
+    the FTP handler commits it only after pyftpdlib reports a complete transfer.
     """
 
-    def __init__(self, filesystem, path, initial=b""):
-        super().__init__(initial)
+    def __init__(self, filesystem, path, initial_blocks=None):
+        """
+        Creates the temporary file. initial_blocks is an optional generator of bytes used to
+        pre-fill it when appending to or resuming an existing file.
+        """
+        super().__init__()
 
         self.filesystem = filesystem
         self.path = path
         self.name = path
-        self.data = b""
+        self.file = None
+        self.file = tempfile.TemporaryFile(dir=UPLOAD_TEMP_DIR)
+
+        if initial_blocks is not None:
+            try:
+                for block in initial_blocks:
+                    self.file.write(block)
+            except BaseException:
+                self.file.close()
+                raise
+
+    def readable(self):
+        return True
+
+    def writable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.file.tell()
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        return self.file.seek(offset, whence)
+
+    def read(self, size=-1):
+        return self.file.read(size)
 
     def write(self, data):
+        return self.file.write(data)
 
-        if self.tell() + len(data) > MAX_UPLOAD_BYTES:
-            raise OSError(errno.EFBIG, "File too large")
-
-        return super().write(data)
+    def flush(self):
+        if not self.closed and self.file is not None:
+            self.file.flush()
 
     def close(self):
-
+        """
+        Closes the buffer and deletes the temporary file.
+        """
         if not self.closed:
-            self.data = self.getvalue()
+            super().close()
+
+            if self.file is not None:
+                self.file.close()
+
+class download_stream(io.RawIOBase):
+    """
+    A read-only file object that pulls a file from Netdrive one block at a time as pyftpdlib
+    asks for it, so a download never holds more than a couple of blocks in RAM.
+    """
+
+    def __init__(self, path, opener):
+        """
+        opener is a function that returns a fresh generator of byte blocks. It is called once
+        now, and again if the client resumes a download (REST), since a generator can't rewind.
+        """
+        super().__init__()
+        self.name = path
+        self._opener = opener
+        self._blocks = opener()
+        self._pending = b""
+        self._position = 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self._position
+
+    def read(self, size=-1):
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+
+        if size is None or size < 0:
+            data = self._pending + b"".join(self._blocks)
+            self._pending = b""
+        else:
+            while len(self._pending) < size:
+                try:
+                    self._pending += next(self._blocks)
+                except StopIteration:
+                    break
+
+            data = self._pending[:size]
+            self._pending = self._pending[size:]
+
+        self._position += len(data)
+        return data
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        """
+        Only absolute seeks are supported, which is all FTP resume needs. Restarts the stream
+        and discards bytes up to the offset without keeping them.
+        """
+        if whence != io.SEEK_SET or offset < 0:
+            raise OSError(errno.EINVAL, "Unsupported seek")
+
+        if offset == self._position:
+            return offset
+
+        self._blocks.close()
+        self._blocks = self._opener()
+        self._pending = b""
+        self._position = 0
+
+        remaining = offset
+
+        while remaining > 0:
+            skipped = self.read(min(remaining, 65536))
+
+            if not skipped:
+                break
+
+            remaining -= len(skipped)
+
+        return self._position
+
+    def close(self):
+        if not self.closed:
+            self._blocks.close()
+            self._pending = b""
 
         super().close()
-
-class download_buffer(io.BytesIO):
-    """
-    Buffers a downloaded file and provides a filename for pyftpdlib.
-    """
-
-    def __init__(self, path, initial=b""):
-        super().__init__(initial)
-        self.name = path
 
 # =============================================================
 # Virtual filesystem
@@ -82,6 +194,10 @@ class NetdriveFilesystem(AbstractedFS):
     directories = {"/"}
 
     def __init__(self, root, cmd_channel):
+        """
+        Responsible for initializing the virtual filesystem for one FTP
+        connection, including the dictionary that tracks in-progress uploads.
+        """
         super().__init__(root, cmd_channel)
         self.uploads = {}
 
@@ -90,6 +206,12 @@ class NetdriveFilesystem(AbstractedFS):
     # ---------------------------------------------------------
 
     def normalize(self, path):
+        """
+        Responsible for converting any path the client sends (relative,
+        absolute, or containing "." and "..") into a clean absolute virtual
+        path that always starts with a single "/". Relative paths are resolved
+        against the current working directory.
+        """
 
         if not path:
             return "/"
@@ -103,9 +225,19 @@ class NetdriveFilesystem(AbstractedFS):
         return "/" + path.lstrip("/")
 
     def ftp2fs(self, ftppath):
+        """
+        Responsible for translating a path from the FTP client into a
+        filesystem path. Netdrive's filesystem is virtual, so this just
+        normalizes the path.
+        """
         return self.normalize(ftppath)
 
     def fs2ftp(self, fspath):
+        """
+        Responsible for translating a filesystem path back into the path shown
+        to the FTP client. Returns "/" for the root, otherwise the normalized
+        path.
+        """
 
         if fspath == self.root:
             return "/"
@@ -113,12 +245,24 @@ class NetdriveFilesystem(AbstractedFS):
         return self.normalize(fspath)
 
     def parent(self, path):
+        """
+        Responsible for returning the parent directory of a virtual path,
+        falling back to "/" when there is none.
+        """
         return posixpath.dirname(self.normalize(path)) or "/"
 
     def filename(self, path):
+        """
+        Responsible for returning just the final name component (file or
+        directory name) of a virtual path.
+        """
         return posixpath.basename(self.normalize(path))
 
     def chdir(self, path):
+        """
+        Responsible for changing the session's current working directory.
+        Raises ENOENT if the target is not an existing directory.
+        """
 
         path = self.normalize(path)
 
@@ -127,27 +271,47 @@ class NetdriveFilesystem(AbstractedFS):
 
         self._cwd = path
 
-    # ---------------------------------------------------------
-    # Inherited methods that would touch the host filesystem
-    # ---------------------------------------------------------
-
+    # Inherited methods that would touch the host filesystem below
     def mkstemp(self, *args, **kwargs):
+        """
+        Responsible for blocking temporary file creation. The inherited version
+        would write to the host's real filesystem, so it always raises EPERM.
+        """
         raise OSError(errno.EPERM, "Not supported")
 
     def mkdtemp(self, *args, **kwargs):
+        """
+        Responsible for blocking temporary directory creation. The inherited
+        version would write to the host's real filesystem, so it always raises
+        EPERM.
+        """
         raise OSError(errno.EPERM, "Not supported")
 
     def realpath(self, path):
+        """
+        Responsible for resolving a path to its canonical form. There are no
+        symlinks in the virtual filesystem, so this just normalizes the path.
+        """
         return self.normalize(path)
 
     def islink(self, path):
+        """
+        Responsible for reporting whether a path is a symbolic link. The
+        virtual filesystem has no symlinks, so this is always False.
+        """
         return False
 
     # ---------------------------------------------------------
     # Database helpers
     # ---------------------------------------------------------
 
-    def get_record(self, path):
+    def get_record(self, path) -> tables.file_record:
+        """
+        Responsible for looking up the database record of the file at a virtual
+        path. Returns a dictionary with the file's identifier, filename,
+        directory and mime type, or None if the path is the root or no file
+        exists there.
+        """
 
         path = self.normalize(path)
 
@@ -167,17 +331,15 @@ class NetdriveFilesystem(AbstractedFS):
                 .one_or_none()
             )
 
-            if record is None:
-                return None
-
-            return {
-                "identifier": record.identifier,
-                "filename": record.filename,
-                "directory": record.directory,
-                "mime_type": record.mime_type
-            }
+            return record
 
     def get_files(self, directory):
+        """
+        Responsible for fetching the database records of every file stored
+        directly inside a virtual directory (not its subdirectories). Returns a
+        list of dictionaries with each file's identifier, filename, directory
+        and mime type.
+        """
 
         directory = self.normalize(directory)
 
@@ -205,6 +367,11 @@ class NetdriveFilesystem(AbstractedFS):
     # ---------------------------------------------------------
 
     def isdir(self, path):
+        """
+        Responsible for deciding whether a virtual path is a directory. The
+        root and directories created this session count, as does any path that
+        is the directory of (or a parent of the directory of) a stored file.
+        """
 
         path = self.normalize(path)
 
@@ -233,14 +400,27 @@ class NetdriveFilesystem(AbstractedFS):
         return exists is not None
 
     def isfile(self, path):
+        """
+        Responsible for deciding whether a virtual path is a file, by checking
+        whether the database has a record for it.
+        """
 
         return self.get_record(path) is not None
 
     def lexists(self, path):
+        """
+        Responsible for deciding whether anything (a file or a directory)
+        exists at a virtual path.
+        """
 
         return self.isdir(path) or self.isfile(path)
 
     def validpath(self, path):
+        """
+        Responsible for deciding whether a path is allowed to be used. The root
+        and any existing file or directory are valid, and a new file is valid
+        as long as its parent directory exists.
+        """
         path = self.normalize(path)
 
         # The virtual root is always valid.
@@ -255,6 +435,13 @@ class NetdriveFilesystem(AbstractedFS):
         return self.isdir(self.parent(path))
 
     def listdir(self, path):
+        """
+        Responsible for listing the names inside a virtual directory. Combines
+        files stored directly in it, subdirectories inferred from the
+        directories of stored files, and empty directories created this
+        session. Returns a sorted list of names, and raises ENOTDIR if the path
+        is not a directory.
+        """
 
         path = self.normalize(path)
 
@@ -300,6 +487,11 @@ class NetdriveFilesystem(AbstractedFS):
         return sorted(contents)
 
     def mkdir(self, path):
+        """
+        Responsible for creating a new directory. Directories are only tracked
+        in memory until persistence is added. Raises EEXIST if something is
+        already at the path, or ENOENT if the parent directory is missing.
+        """
 
         path = self.normalize(path)
         parent = self.parent(path)
@@ -313,6 +505,10 @@ class NetdriveFilesystem(AbstractedFS):
         self.directories.add(path)
 
     def rmdir(self, path):
+        """
+        Responsible for removing an empty directory. Refuses to remove the
+        root, a nonexistent directory, or a directory that still has contents.
+        """
 
         path = self.normalize(path)
 
@@ -332,13 +528,18 @@ class NetdriveFilesystem(AbstractedFS):
     # ---------------------------------------------------------
 
     def read_file(self, path):
+        """
+        Responsible for reading the full contents of a stored file. Looks up
+        the file's record, then reads it through Netdrive's storage backend.
+        Raises ENOENT if the file does not exist, or EIO if it cannot be read.
+        """
 
         record = self.get_record(path)
 
         if record is None:
             raise OSError(errno.ENOENT, "File not found", path)
 
-        file = file_record(record["identifier"])
+        file = file_record(record.identifier)
 
         contents = file.read()
 
@@ -347,7 +548,35 @@ class NetdriveFilesystem(AbstractedFS):
 
         return contents
 
+    def stream_file(self, path):
+        """
+        Responsible for opening a stored file as a generator of byte blocks, so the whole file
+        is never held in memory. Raises ENOENT if the file does not exist, or EIO if it cannot
+        be reached.
+        """
+
+        record = self.get_record(path)
+
+        if record is None:
+            raise OSError(errno.ENOENT, "File not found", path)
+
+        blocks = file_record(record.identifier).stream()
+
+        if blocks is None:
+            raise OSError(errno.EIO, "Could not read file", path)
+
+        return blocks
+
     def open(self, filename, mode):
+        """
+        Responsible for opening a file for pyftpdlib, returning an in-memory
+        buffer instead of a real file. Read mode returns a download_buffer
+        filled with the file's contents. Write, append, and resumed-upload
+        modes return an upload_buffer (pre-filled where needed) that is
+        registered in self.uploads so it can be saved once the transfer
+        completes. Writing is rejected if the target is a directory or its
+        parent directory does not exist.
+        """
 
         filename = self.normalize(filename)
 
@@ -364,23 +593,20 @@ class NetdriveFilesystem(AbstractedFS):
         # Resumed upload (REST + STOR) arrives as "r+b".
         if "r" in mode and "+" in mode:
 
-            contents = (
-                self.read_file(filename)
+            blocks = (
+                self.stream_file(filename)
                 if self.isfile(filename)
-                else b""
+                else None
             )
 
-            buffer = upload_buffer(self, filename, contents)
+            buffer = upload_buffer(self, filename, blocks)
             buffer.seek(0, io.SEEK_END)
             self.uploads[filename] = buffer
 
             return buffer
 
         if "r" in mode:
-
-            contents = self.read_file(filename)
-
-            return download_buffer(filename, contents)
+            return download_stream(filename, lambda: self.stream_file(filename))
 
         if "w" in mode:
 
@@ -391,13 +617,13 @@ class NetdriveFilesystem(AbstractedFS):
 
         if "a" in mode:
 
-            contents = (
-                self.read_file(filename)
+            blocks = (
+                self.stream_file(filename)
                 if self.isfile(filename)
-                else b""
+                else None
             )
 
-            buffer = upload_buffer(self, filename, contents)
+            buffer = upload_buffer(self, filename, blocks)
             buffer.seek(0, io.SEEK_END)
             self.uploads[filename] = buffer
 
@@ -409,7 +635,15 @@ class NetdriveFilesystem(AbstractedFS):
     # File writing
     # ---------------------------------------------------------
 
-    def save_file(self, path, contents):
+    def save_file(self, path, source):
+        """
+        Responsible for permanently storing an uploaded file. Validates the
+        name, path, and parent directory; reuses the existing identifier (after
+        deleting the old stored chunks) when overwriting, or creates a new
+        database record when the file is new; then writes the contents through
+        Netdrive's storage backend. If that write fails, the record is removed
+        so no broken entry is left behind, and EIO is raised.
+        """
 
         path = self.normalize(path)
 
@@ -425,20 +659,35 @@ class NetdriveFilesystem(AbstractedFS):
         if not self.isdir(directory):
             raise OSError(errno.ENOENT, "Directory not found", directory)
 
+        # Work out the upload's size by seeking, without reading it into memory.
+        source.seek(0, io.SEEK_END)
+        size = source.tell()
+        source.seek(0)
+
         existing = self.get_record(path)
 
         # Reuse an existing identifier when overwriting.
         if existing is not None:
 
-            file_id = existing["identifier"]
-
+            file_id = existing.identifier
             file = file_record(file_id)
 
             # Remove the previous stored chunks.
             if file.exists:
-
                 if not file.delete():
                     raise OSError(errno.EIO, "Could not replace existing file", path)
+
+            # The stored size is about to change, so update it too.
+            with get_session() as session:
+                db_record = (
+                    session.query(tables.file_record)
+                    .filter(tables.file_record.identifier == file_id)
+                    .one_or_none()
+                )
+
+                if db_record is not None:
+                    db_record.size_bytes = size
+                    session.commit()
 
         else:
 
@@ -456,20 +705,21 @@ class NetdriveFilesystem(AbstractedFS):
                     identifier=file_id,
                     filename=filename,
                     mime_type=mime_type,
-                    directory=directory
+                    directory=directory,
+                    size_bytes=size
                 )
 
                 session.add(record)
                 session.commit()
 
-        # Store the actual contents using Netdrive's storage backend.
+        # Store the actual contents
         file = file_record(file_id)
+        write_okay = file.write_stream(source, size)
 
-        if not file.write(file=contents):
+        if not write_okay:
 
             # Either way the record no longer points at usable data
-            # (new file: never written; overwrite: old chunks already
-            # deleted), so drop it rather than leave a broken entry.
+            # (new file: never written; overwrite: old chunks already deleted), so we drop it.
             with get_session() as session:
                 record = (
                     session.query(tables.file_record)
@@ -490,6 +740,12 @@ class NetdriveFilesystem(AbstractedFS):
     # ---------------------------------------------------------
 
     def remove(self, path):
+        """
+        Responsible for deleting a file. Removes the database record first, so
+        a failure leaves invisible orphaned chunks rather than a visible but
+        unreadable file, then deletes the stored chunks and prints a warning if
+        that cleanup fails. Raises ENOENT if the file does not exist.
+        """
 
         path = self.normalize(path)
 
@@ -498,32 +754,52 @@ class NetdriveFilesystem(AbstractedFS):
         if record is None:
             raise OSError(errno.ENOENT, "File not found", path)
 
-        # Delete the DB row first so a failure leaves invisible
-        # orphaned chunks instead of a visible, unreadable file.
+        file = file_record(record.identifier)
+
+        if not file.delete():
+            logging.warning(f"Orphaned chunks for {record.identifier}")
+
+        # After the file's been deleted (or not), delete the database record regardless.
+        # This way the file will at least appear to disappear.
+        # TODO: Make a clean-up task that checks for orphaned files once per week
         with get_session() as session:
 
-            db_record = (
+            db_file_record = (
                 session.query(tables.file_record)
                 .filter(
-                    tables.file_record.identifier == record["identifier"]
+                    tables.file_record.identifier == record.identifier
                 )
                 .one_or_none()
             )
 
-            if db_record is not None:
-                session.delete(db_record)
+            part_records = (
+                session.query(tables.part_record)
+                .filter(
+                    tables.part_record.file_id == record.identifier
+                )
+                .all()
+            )
+
+            if db_file_record is not None:
+                for item in part_records:
+                    session.delete(item)
+
+                session.delete(db_file_record)
                 session.commit()
-
-        file = file_record(record["identifier"])
-
-        if not file.delete():
-            print(f"Warning: orphaned chunks for {record['identifier']}")
 
     # ---------------------------------------------------------
     # Renaming and moving
     # ---------------------------------------------------------
 
     def rename(self, src, dst):
+        """
+        Responsible for renaming or moving a file or a directory. For a file,
+        updates its filename and directory in the database. For a directory,
+        updates the directory path of every file inside it (including nested
+        subdirectories) and the in-memory empty-directory set. Refuses to
+        rename the root, overwrite an existing destination, move into a
+        missing directory, or move a directory inside itself.
+        """
 
         src = self.normalize(src)
         dst = self.normalize(dst)
@@ -552,7 +828,7 @@ class NetdriveFilesystem(AbstractedFS):
                 db_record = (
                     session.query(tables.file_record)
                     .filter(
-                        tables.file_record.identifier == record["identifier"]
+                        tables.file_record.identifier == record.identifier
                     )
                     .one_or_none()
                 )
@@ -626,6 +902,13 @@ class NetdriveFilesystem(AbstractedFS):
     # ---------------------------------------------------------
 
     def stat(self, path):
+        """
+        Responsible for building a fake os.stat result for a virtual path so
+        pyftpdlib can show listings. Directories report a directory mode and
+        zero size; files report a regular-file mode and their real size, which
+        is found by reading the whole file. Raises ENOENT if the path does not
+        exist.
+        """
 
         path = self.normalize(path)
         now = time.time()
@@ -647,9 +930,7 @@ class NetdriveFilesystem(AbstractedFS):
 
         if self.isfile(path):
 
-            # Still reads the whole file just to get its size (#12);
-            # fixing that needs a stored size column.
-            contents = self.read_file(path)
+            file = self.get_record(path)
 
             return os.stat_result((
                 stat.S_IFREG | 0o644,
@@ -658,7 +939,7 @@ class NetdriveFilesystem(AbstractedFS):
                 1,
                 0,
                 0,
-                len(contents),
+                file.size_bytes,
                 now,
                 now,
                 now
@@ -667,27 +948,90 @@ class NetdriveFilesystem(AbstractedFS):
         raise OSError(errno.ENOENT, "Path not found", path)
 
     def lstat(self, path):
+        """
+        Responsible for the symlink-aware version of stat. There are no
+        symlinks in the virtual filesystem, so it behaves exactly like stat.
+        """
         return self.stat(path)
 
     def getsize(self, path):
+        """
+        Responsible for returning a file's size in bytes, taken from stat.
+        """
         return self.stat(path).st_size
 
     def getmtime(self, path):
+        """
+        Responsible for returning a path's modification time, taken from stat.
+        Since stat reports the current time, this is always "now".
+        """
         return self.stat(path).st_mtime
 
     def utime(self, path, times):
+        """
+        Responsible for handling requests to set a file's timestamps. Netdrive
+        does not store timestamps, so this deliberately does nothing.
+        """
         return
 
     def chmod(self, path, mode):
+        """
+        Responsible for handling requests to change a file's permissions.
+        Netdrive does not store permissions, so this deliberately does nothing.
+        """
         return
 
 # =============================================================
 # FTP server
 # =============================================================
 
+class NetdriveDTPHandler(DTPHandler):
+    """
+    Handles the data connection for each transfer. For uploads, it saves the
+    file to Netdrive before pyftpdlib tells the client the transfer worked,
+    so a failed save is reported to the client instead of being hidden behind
+    a "226 Transfer complete." reply.
+    """
+
+    def close(self):
+        """
+        Responsible for saving a finished upload before the client is told it
+        succeeded. If the save fails, the reply is changed to a 451 error and
+        the transfer is marked incomplete, so the client knows the file was not
+        stored. Every other kind of close is passed straight to pyftpdlib.
+        """
+
+        buffer = self.file_obj
+
+        if (
+            not self._closed
+            and self.receive
+            and self.transfer_finished
+            and isinstance(buffer, upload_buffer)
+        ):
+
+            # Saved here, so the on_file_received hook has nothing left to do.
+            self.cmd_channel.fs.uploads.pop(buffer.name, None)
+
+            try:
+                buffer.flush()
+                buffer.filesystem.save_file(buffer.path, buffer)
+
+            except Exception as error:
+                print(f"Failed to save {buffer.path}: {error}")
+
+                self.transfer_finished = False
+                self._resp = (
+                    "451 Could not save file; transfer failed.",
+                    logger.warning
+                )
+
+        super().close()
+
 class NetdriveFTPHandler(FTPHandler):
 
     abstracted_fs = NetdriveFilesystem
+    dtp_handler = NetdriveDTPHandler
 
     authorizer = None
 
@@ -698,22 +1042,44 @@ class NetdriveFTPHandler(FTPHandler):
     timeout = 300
 
     def on_file_received(self, file):
+        """
+        Responsible for committing an upload once pyftpdlib reports the
+        transfer finished successfully. Pulls the matching buffer out of the
+        filesystem's pending uploads and saves its contents to Netdrive,
+        printing an error message if saving fails.
+        """
+        buffer = self.fs.uploads.pop(file, None)
+
+        if buffer is not None and not buffer.closed:
+            try:
+                buffer.filesystem.save_file(buffer.path, buffer)
+            except OSError as err:
+                logging.error(f"Failed to save {buffer.path}", exc_info=err)
+            finally:
+                buffer.close()
+
+    def on_incomplete_file_received(self, file):
+        """
+        Responsible for cleaning up after an interrupted or aborted upload by
+        discarding its pending buffer, so partial data is never saved.
+        """
         buffer = self.fs.uploads.pop(file, None)
 
         if buffer is not None:
-            try:
-                buffer.filesystem.save_file(buffer.path, buffer.data)
-            except OSError as error:
-                print(f"Failed to save {buffer.path}: {error}")
-
-    def on_incomplete_file_received(self, file):
-        self.fs.uploads.pop(file, None)
+            buffer.close()
 
 # =============================================================
 # Server startup
 # =============================================================
 
 def start_server():
+    """
+    Responsible for configuring and running the FTP server. Creates the single
+    shared user account, attaches it and the passive port range to the handler,
+    starts a threaded FTP server on the configured host and port, and prints
+    the connection details. Runs until interrupted with Ctrl+C, then closes
+    all connections.
+    """
 
     authorizer = DummyAuthorizer()
 
