@@ -51,6 +51,9 @@ print("\nCreating Python virtual environment...")
 if not os.path.exists("venv"):
     run([sys.executable, "-m", "venv", "venv"])
 
+print("\nInstalling system build dependencies...")
+run(["sudo", "dnf", "install", "-y", "python3-devel", "gcc"])
+
 print("Installing Python requirements...")
 run([VENV_PYTHON, "-m", "pip", "install", "-r", "requirements.txt"])
 
