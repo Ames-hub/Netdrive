@@ -1,3 +1,4 @@
+from sqlalchemy.exc import OperationalError, IntegrityError
 from library.database.manage import get_session
 from library.database import tables
 from library import helpers
@@ -13,8 +14,15 @@ import os
 ROOT_DIR = helpers.get_root_dir()
 config_dir = os.path.join(ROOT_DIR, "settings.json")
 local_machine_id = helpers.get_local_machine_id()
-STREAM_BLOCK_SIZE = 64 * 1024  # Bytes held in RAM at a time while streaming a download.
+
+# TODO: Benchmark write speeds at different block sizes.
+STREAM_BLOCK_SIZE = 256 * 1024  # 256kb. held in RAM at a time while streaming a download.
 DRIVE_RESERVE_BYTES = 2_000_000_000  # Never fill a drive past this much free space.
+DRIVE_BLOCK_SIZE = 256 * 1024 * 1024  # 256 mb. Controls how big blocks of a file are before moving to a new drive
+
+def gen_file_id():
+    """ Generates a standardised uuid4 for a file ID """
+    return str(uuid.uuid4()).replace("-", "F")
 
 def read_range(source, start: int, length: int, block_size: int = STREAM_BLOCK_SIZE):
     """
@@ -68,11 +76,14 @@ class drive:
         return record
 
     def delete(self, file_id: str):
-        file_path = os.path.join(self.path, file_id)
-
         if self.machine.identifier == local_machine_id:
             try:
-                os.remove(file_path)
+                # Deletes all different parts for the file
+                file_parts = os.listdir(self.path)
+                for file in file_parts:
+                    if file.startswith(file_id):
+                        file_path = os.path.join(self.path, file)
+                        os.remove(file_path)
                 self.determine_open_space()
                 return True
             except FileNotFoundError:
@@ -92,30 +103,44 @@ class drive:
             logging.error("Error attempting to make remote machine delete file", exc_info=err)
             return False
 
-    def read(self, file_id: str):
-        file_path = os.path.join(self.path, file_id)
+    def read(self, file_id: str, sequence_id: int) -> bytes | bool:
+        """
+        Reads a specific part of a file and returns its contents.
+        """
         if self.machine.identifier == local_machine_id:
-            with open(file_path, "rb") as f:
-                try:
-                    data = f.read()
-                except Exception as err:
-                    logging.error("Error attempting to read file", exc_info=err)
-                    return False
-        else:
-            response = requests.get(f"{self.machine.host}/chunk/{self.uuid}/{file_id}", timeout=30)
-            if response.status_code != 200:
-                logging.error(f"There was an {response.status_code} error attempting to read a file from a remote machine")
-                return False
-            return response.content
-        
-        return data
+            file_path = os.path.join(self.path, f"{file_id}-{sequence_id}")
 
-    def iter_read(self, file_id: str, block_size: int = STREAM_BLOCK_SIZE):
+            try:
+                with open(file_path, "rb") as f:
+                    return f.read()
+            except OSError as err:
+                logging.error("Error attempting to read file", exc_info=err)
+                return False
+
+        try:
+            response = requests.get(
+                f"{self.machine.host}/chunk/{self.uuid}/{file_id}/{sequence_id}",
+                timeout=30
+            )
+
+            if response.status_code != 200:
+                logging.error(f"Remote machine returned {response.status_code} when reading a file")
+                return False
+
+            return response.content
+
+        except requests.RequestException as err:
+            logging.error("Error attempting to read remote file", exc_info=err)
+            return False
+
+    def iter_read(self, file_id: str, sequence_id: int, block_size: int = STREAM_BLOCK_SIZE):
         """
-        Yield this drive's piece of a file one block at a time instead of loading it all at once.
+        Yield a specific part of a file one block at a time.
         """
         if self.machine.identifier == local_machine_id:
-            with open(os.path.join(self.path, file_id), "rb") as f:
+            file_path = os.path.join(self.path, f"{file_id}-{sequence_id}")
+
+            with open(file_path, "rb") as f:
                 while True:
                     block = f.read(block_size)
 
@@ -125,7 +150,7 @@ class drive:
                     yield block
         else:
             response = requests.get(
-                f"{self.machine.host}/chunk/{self.uuid}/{file_id}",
+                f"{self.machine.host}/chunk/{self.uuid}/{file_id}/{sequence_id}",
                 stream=True,
                 timeout=30
             )
@@ -140,43 +165,16 @@ class drive:
             finally:
                 response.close()
 
-    def write(self, chunk: bytes, file_id: str):
-        """
-        Write a binary piece of data to the drive. Make sure to write down the sequence that you had it write for later reconstruction.
-        """
-        file_path = os.path.join(self.path, file_id)
-        if self.machine.identifier == local_machine_id:
-            with open(file_path, "wb") as f:
-                try:
-                    f.write(chunk)
-                except Exception as err:
-                    logging.error("There was an error attempting to write to write a file to the file system", exc_info=err)
-                    return False
-            self.determine_open_space()
-            success = True
-        else:
-            try:
-                response = requests.post(
-                    f"{self.machine.host}/chunk/{self.uuid}/{file_id}",
-                    data=chunk,
-                    timeout=30
-                )
-            except requests.RequestException as err:
-                logging.error("Error attempting to make remote machine write file", exc_info=err)
-                return False
-            # TODO: Make this log if status code is not 200
-            success = response.status_code == 200
-        
-        return success
-
-    def write_stream(self, blocks, file_id: str) -> bool:
+    def write(self, blocks, file_id: str, sequence_id: int) -> bool:
         """
         Write this drive's piece of a file from a generator of byte blocks, without holding
         the whole piece in memory.
         """
-        file_path = os.path.join(self.path, file_id)
+        if isinstance(blocks, bytes):
+            blocks = [blocks]
 
         if self.machine.identifier == local_machine_id:
+            file_path = os.path.join(self.path, f"{file_id}-{sequence_id}")
             try:
                 with open(file_path, "wb") as f:
                     for block in blocks:
@@ -192,20 +190,46 @@ class drive:
 
                 return False
 
-            return True
+            with get_session() as session:
+                try:
+                    record = tables.part_record(
+                        file_id=file_id,
+                        part_sequence=sequence_id,
+                        location=self.uuid
+                    )
+                    session.add(record)
+                    session.commit()
+                except (OperationalError, IntegrityError) as err:
+                    logging.error("Error attempting to save part location for file", exc_info=err)
+                    session.rollback()
+                    return False
 
+            return True
+        
         try:
-            # A generator body is sent with chunked transfer encoding, so no length is needed.
             response = requests.post(
-                f"{self.machine.host}/chunk/{self.uuid}/{file_id}",
+                f"{self.machine.host}/chunk/{self.uuid}/{file_id}/{sequence_id}",
                 data=blocks,
                 timeout=30
             )
-        except (requests.RequestException, OSError) as err:
-            logging.error("Error attempting to make remote machine write file", exc_info=err)
-            return False
 
-        return response.status_code == 200
+            if response.status_code != 200:
+                logging.error(
+                    "Remote drive write failed: drive=%s, machine=%s, "
+                    "status=%s, response=%s",
+                    self.uuid,
+                    self.machine.identifier,
+                    response.status_code,
+                    response.text
+                )
+                return False
+            return True
+        except (requests.RequestException, OSError) as err:
+            logging.error(
+                "Error attempting to make remote machine write file",
+                exc_info=err
+            )
+            return False
 
 class array_writer:
     """
@@ -221,6 +245,7 @@ class array_writer:
     def __init__(self, storage_array: array, file_id: str):
         self.array = storage_array
         self.file_id = file_id
+        self.sequence_id = 0
 
         self.drives = [
             (target_drive, target_drive.free - DRIVE_RESERVE_BYTES)
@@ -233,9 +258,13 @@ class array_writer:
             sum(capacity for _, capacity in self.drives) / (1024 ** 3)
         )
 
-        self.drive_index = 0
+        self.drive_index = 0  # Next drive to try
+        self.current_index = None  # Which entry of self.drives is being written right now
         self.current_drive = None
-        self.remaining_capacity = 0
+        self.remaining_capacity = 0  # Bytes left in the CURRENT part
+        self.part_limit = 0  # Size limit given to the current part
+        # Usable bytes left on each drive. Shrinks as parts are placed on it.
+        self.capacities = [capacity for _, capacity in self.drives]
 
         self.queue = None
         self.worker = None
@@ -256,14 +285,25 @@ class array_writer:
         """
         Starts writing to the next available drive.
         """
-        if self.drive_index >= len(self.drives):
+        # Round-robin: starting at drive_index, take the first drive that still has room.
+        for offset in range(len(self.drives)):
+            index = (self.drive_index + offset) % len(self.drives)
+            if self.capacities[index] > 0:
+                break
+        else:
             raise OSError("There is not enough available storage for this upload.")
 
-        target_drive, capacity = self.drives[self.drive_index]
-        logging.info(f"Upload {self.file_id}: selecting drive {target_drive.uuid} with %.2f GB available", capacity / (1024 ** 3))
+        target_drive = self.drives[index][0]
+        capacity = self.capacities[index]
+        logging.info(
+            f"Upload {self.file_id}: part {self.sequence_id} -> drive {target_drive.uuid} "
+            f"with %.2f GB available", capacity / (1024 ** 3)
+        )
 
+        self.current_index = index
         self.current_drive = target_drive
-        self.remaining_capacity = capacity
+        self.part_limit = min(DRIVE_BLOCK_SIZE, capacity)
+        self.remaining_capacity = self.part_limit
 
         self.queue = queue.Queue(maxsize=self.QUEUE_SIZE)
         self.worker_finished = threading.Event()
@@ -278,7 +318,7 @@ class array_writer:
 
     def _queue_blocks(self):
         """
-        Generator consumed by drive.write_stream().
+        Generator consumed by drive.write().
         """
         while True:
             block = self.queue.get()
@@ -298,11 +338,12 @@ class array_writer:
         blocks = self._queue_blocks()
 
         try:
-            self.worker_result = self.current_drive.write_stream(
+            self.worker_result = self.current_drive.write(
                 blocks,
-                file_id=self.file_id
+                file_id=self.file_id,
+                sequence_id=self.sequence_id
             )
-
+            self.sequence_id += 1
         except Exception as err:
             self.worker_error = err
             logging.error(
@@ -334,7 +375,12 @@ class array_writer:
                     raise OSError("The drive encountered an error during upload.") from self.worker_error
 
                 if not self.worker_result:
-                    raise OSError("The drive failed to write the upload.")
+                    logging.error(
+                        "Drive write returned False: drive=%s, machine=%s, file=%s",
+                        self.current_drive.uuid,
+                        self.current_drive.machine.identifier,
+                        self.file_id
+                    )
 
                 raise OSError("The drive stopped accepting upload data unexpectedly.")
 
@@ -366,13 +412,17 @@ class array_writer:
 
         self.completed_drives.append(target_drive)
 
+        # Take what this part used out of the drive's budget, then move to the next drive.
+        self.capacities[self.current_index] -= self.part_limit - self.remaining_capacity
+        self.drive_index = (self.current_index + 1) % len(self.drives)
+
         self.current_drive = None
+        self.current_index = None
         self.remaining_capacity = 0
+        self.part_limit = 0
         self.queue = None
         self.worker = None
         self.worker_finished = None
-
-        self.drive_index += 1
 
     def write(self, data: bytes) -> int:
         """
@@ -504,7 +554,7 @@ class array_writer:
                 logging.error("Error deleting incomplete upload.", exc_info=err)
 
         # Remove every successfully completed portion.
-        for target_drive in self.completed_drives:
+        for target_drive in {d.uuid: d for d in self.completed_drives}.values():
             try:
                 target_drive.delete(self.file_id)
             except Exception as err:
@@ -549,42 +599,26 @@ class array:
         chunk_size = math.ceil(len(file) / len(accepting_drives))
 
         if file_id is None:
-            file_id = str(uuid.uuid4())
+            file_id = gen_file_id()
 
         write_okays: list[drive] = []
 
+        sequence_id = 0
         for i, drive in enumerate(accepting_drives):
             start = i * chunk_size
             end = start + chunk_size
 
             chunk = file[start:end]
+            write_result = drive.write(chunk, file_id=file_id, sequence_id=sequence_id)
 
-            if not drive.write(chunk, file_id=file_id):
+            if not write_result:
                 logging.warning("A Drive write failed when trying to write a file, undoing the write.")
                 for successful_drive in write_okays:
                     successful_drive.delete(file_id)
                 return False
 
             write_okays.append(drive)
-
-        # All chunks were successfully written. We now register their locations in the database.
-        try:
-            with get_session() as session:
-                for sequence, drive in enumerate(write_okays):
-                    record = tables.part_record(
-                        file_id=file_id,
-                        part_sequence=sequence,
-                        location=drive.uuid
-                    )
-                    session.add(record)
-                session.commit()
-        except Exception as err:
-            logging.error("Error attempting to save the part records of a file", exc_info=err)
-            # Database registration failed. Clean up the written chunks.
-            for successful_drive in write_okays:
-                successful_drive.delete(file_id)
-
-            return False
+            sequence_id += 1
 
         return True
 
@@ -618,41 +652,26 @@ class array:
         chunk_size = math.ceil(size / len(accepting_drives))
 
         if file_id is None:
-            file_id = str(uuid.uuid4())
+            file_id = gen_file_id()
 
         write_okays = []
 
+        sequence_id = 0
         for i, target_drive in enumerate(accepting_drives):
             start = i * chunk_size
             length = max(0, min(chunk_size, size - start))
 
             blocks = read_range(source, start, length, block_size)
+            write_result = target_drive.write(blocks, file_id=file_id, sequence_id=sequence_id)
 
-            if not target_drive.write_stream(blocks, file_id=file_id):
+            if not write_result:
                 logging.warning("A Drive write failed when trying to write a file, undoing the write.")
                 for successful_drive in write_okays:
                     successful_drive.delete(file_id)
                 return False
 
             write_okays.append(target_drive)
-
-        # All chunks were successfully written. We now register their locations in the database.
-        try:
-            with get_session() as session:
-                for sequence, target_drive in enumerate(write_okays):
-                    record = tables.part_record(
-                        file_id=file_id,
-                        part_sequence=sequence,
-                        location=target_drive.uuid
-                    )
-                    session.add(record)
-                session.commit()
-        except Exception as err:
-            logging.error("Error attempting to save the part records of a file", exc_info=err)
-            for successful_drive in write_okays:
-                successful_drive.delete(file_id)
-
-            return False
+            sequence_id += 1
 
         return True
 
@@ -668,44 +687,37 @@ class array:
             if not records:
                 return None
 
-            # Copy the information before closing the session.
             parts = [
                 (record.part_sequence, record.location)
                 for record in records
             ]
 
-        # Create a lookup table for our available drives.
         drive_lookup = {
-            drive.uuid: drive
-            for drive in self.drives
+            target_drive.uuid: target_drive
+            for target_drive in self.drives
         }
 
         chunks = []
 
-        # TODO: Make this refuse to read a file if any drive is offline (and no data parity exists from which to grab the missing data)
         for sequence, location in parts:
             target_drive = drive_lookup.get(location)
 
             if target_drive is None:
                 return None
 
-            chunk = target_drive.read(file_id)
+            chunk = target_drive.read(file_id, sequence)
 
             if chunk is False or chunk is None:
                 return None
 
-            chunks.append((sequence, chunk))
+            chunks.append(chunk)
 
-        # Reconstruct the original file.
-        chunks.sort(key=lambda part: part[0])
-
-        return b"".join(chunk for _, chunk in chunks)
+        return b"".join(chunks)
 
     def iter_file(self, file_id: str, block_size: int = STREAM_BLOCK_SIZE):
         """
-        This will make a generator that yields a file's bytes one block at a time, part by part in
-        sequence order. Make sure that the database lookup and drive checks always happen immediately, so a missing
-        file or drive returns None here instead of failing halfway through a transfer or smth
+        Yield a file's contents one part at a time in sequence order.
+        Checks that all required drives are available before starting.
         """
         with get_session() as session:
             records = (
@@ -724,8 +736,8 @@ class array:
             ]
 
         drive_lookup = {
-            drive.uuid: drive
-            for drive in self.drives
+            target_drive.uuid: target_drive
+            for target_drive in self.drives
         }
 
         targets = []
@@ -733,14 +745,14 @@ class array:
         for sequence, location in parts:
             target_drive = drive_lookup.get(location)
 
-            if target_drive is None:
+            if target_drive is None or not target_drive.online:
                 return None
 
-            targets.append(target_drive)
+            targets.append((target_drive, sequence))
 
         def blocks():
-            for target_drive in targets:
-                yield from target_drive.iter_read(file_id, block_size)
+            for target_drive, sequence in targets:
+                yield from target_drive.iter_read(file_id, sequence, block_size)
 
         return blocks()
 
@@ -756,7 +768,7 @@ class array:
                 logging.warning(f"Attempted to delete a file with ID {file_id} that did not exist in the database.")
                 return False
 
-            locations = [record.location for record in records]
+            locations = list(dict.fromkeys(record.location for record in records))
 
         drive_lookup = {
             drive.uuid: drive
@@ -781,11 +793,32 @@ class array:
 
         # Only remove database records if every chunk was deleted.
         if success:
+            # After the file's been deleted (or not), delete the database record regardless.
+            # This way the file will at least appear to disappear.
+            # TODO: Make a clean-up task that checks for orphaned files once per week
             with get_session() as session:
-                session.query(tables.part_record) \
-                    .filter_by(file_id=file_id) \
-                    .delete()
-                session.commit()
+                db_file_record = (
+                    session.query(tables.file_record)
+                    .filter(
+                        tables.file_record.identifier == file_id
+                    )
+                    .one_or_none()
+                )
+
+                part_records = (
+                    session.query(tables.part_record)
+                    .filter(
+                        tables.part_record.file_id == file_id
+                    )
+                    .all()
+                )
+
+                if db_file_record is not None:
+                    for item in part_records:
+                        session.delete(item)
+
+                    session.delete(db_file_record)
+                    session.commit()
 
         return success
 
@@ -800,7 +833,7 @@ class array:
             raise OSError("No drives have been registered with Netdrive!")
 
         if file_id is None:
-            file_id = str(uuid.uuid4())
+            file_id = gen_file_id()
 
         return array_writer(self, file_id)
 

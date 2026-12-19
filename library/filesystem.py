@@ -11,6 +11,7 @@ from pyftpdlib.authorizers import DummyAuthorizer
 from library.database.manage import get_session
 from pyftpdlib.servers import ThreadedFTPServer
 from pyftpdlib.filesystems import AbstractedFS
+from library.storage import gen_file_id
 from library.files import file_record
 from library.database import tables
 from pyftpdlib.log import logger
@@ -21,7 +22,6 @@ import logging
 import errno
 import stat
 import time
-import uuid
 import io
 import os
 
@@ -55,11 +55,12 @@ class upload_buffer(io.RawIOBase):
 
         # Give this upload its own identifier. Existing files remain untouched
         # until the new upload has completed successfully.
-        self.file_id = str(uuid.uuid4())
+        self.file_id = gen_file_id()
         self.file = file_record(self.file_id)
 
         self.writer = self.file.array.create_writer(self.file_id)
 
+        # Position is a byte location in a file, so positon 0 = byte 1.
         self.position = 0
         self.committed = False
         self.failed = False
@@ -144,11 +145,14 @@ class download_stream(io.RawIOBase):
         now, and again if the client resumes a download (REST), since a generator can't rewind.
         """
         super().__init__()
+
         self.name = path
         self._opener = opener
-        self._blocks = opener()
+        self._blocks = None
         self._pending = b""
         self._position = 0
+
+        self._blocks = opener()
 
     def readable(self):
         return True
@@ -166,6 +170,7 @@ class download_stream(io.RawIOBase):
         if size is None or size < 0:
             data = self._pending + b"".join(self._blocks)
             self._pending = b""
+
         else:
             while len(self._pending) < size:
                 try:
@@ -190,7 +195,9 @@ class download_stream(io.RawIOBase):
         if offset == self._position:
             return offset
 
-        self._blocks.close()
+        if self._blocks is not None:
+            self._blocks.close()
+
         self._blocks = self._opener()
         self._pending = b""
         self._position = 0
@@ -209,7 +216,12 @@ class download_stream(io.RawIOBase):
 
     def close(self):
         if not self.closed:
-            self._blocks.close()
+            blocks = getattr(self, "_blocks", None)
+
+            if blocks is not None:
+                blocks.close()
+                self._blocks = None
+
             self._pending = b""
 
         super().close()
@@ -646,9 +658,6 @@ class NetdriveFilesystem(AbstractedFS):
     def save_file(self, path, source):
         """
         Finalizes an upload that has already been streamed into distributed storage.
-
-        File metadata and part records are committed together. If that transaction
-        fails, the new physical chunks are removed and the previous file is preserved.
         """
         path = self.normalize(path)
 
@@ -670,14 +679,10 @@ class NetdriveFilesystem(AbstractedFS):
         # Complete all physical writes before touching the database.
         source.finish()
 
-        old_file_id = None
-        old_locations = []
-
         try:
             with get_session() as session:
 
                 # Look up the current file inside the transaction.
-                # This avoids relying on a potentially stale record.
                 record = (
                     session.query(tables.file_record)
                     .filter(
@@ -693,27 +698,6 @@ class NetdriveFilesystem(AbstractedFS):
                 )
 
                 if record is not None:
-                    old_file_id = record.identifier
-
-                    # Remember where the old physical chunks live.
-                    old_parts = (
-                        session.query(tables.part_record)
-                        .filter(
-                            tables.part_record.file_id == old_file_id
-                        )
-                        .all()
-                    )
-
-                    old_locations = [
-                        part.location for part in old_parts
-                    ]
-
-                    # Remove old part records before changing the file ID.
-                    # This respects the foreign key constraint.
-                    session.query(tables.part_record).filter(
-                        tables.part_record.file_id == old_file_id
-                    ).delete(synchronize_session=False)
-
                     # Point the existing file entry at the new upload.
                     record.identifier = new_file_id
                     record.size_bytes = size
@@ -722,7 +706,7 @@ class NetdriveFilesystem(AbstractedFS):
                     session.flush()
 
                 else:
-                    # Create the file metadata first.
+                    # Create the file metadata.
                     record = tables.file_record(
                         identifier=new_file_id,
                         filename=filename,
@@ -734,81 +718,16 @@ class NetdriveFilesystem(AbstractedFS):
                     session.add(record)
                     session.flush()
 
-                # Register every successfully written physical chunk.
-                for sequence, target_drive in enumerate(
-                    source.writer.completed_drives
-                ):
-                    session.add(
-                        tables.part_record(
-                            file_id=new_file_id,
-                            part_sequence=sequence,
-                            location=target_drive.uuid
-                        )
-                    )
-
-                # Metadata and all chunk locations become visible together.
                 session.commit()
 
         except Exception:
-            logging.exception(
-                "Database registration failed for upload %s",
-                new_file_id
-            )
+            logging.exception("Error attempting to save file metadata")
 
-            # The database transaction rolled back. Remove the new physical
-            # chunks directly, because their part records were not committed.
-            for target_drive in source.writer.completed_drives:
-                try:
-                    if not target_drive.delete(new_file_id):
-                        logging.error(
-                            "Could not clean up failed upload chunk %s on drive %s",
-                            new_file_id,
-                            target_drive.uuid
-                        )
-                except Exception:
-                    logging.exception(
-                        "Error cleaning up failed upload %s on drive %s",
-                        new_file_id,
-                        target_drive.uuid
-                    )
-
+            source.writer.abort()
             source.failed = True
             raise
 
-        # The new upload is now committed. Closing its buffer must not abort it.
         source.committed = True
-
-        # Only now is it safe to delete the old physical chunks.
-        if old_file_id is not None:
-            drive_lookup = {
-                target_drive.uuid: target_drive
-                for target_drive in source.writer.array.drives
-            }
-
-            for location in old_locations:
-                target_drive = drive_lookup.get(location)
-
-                if target_drive is None:
-                    logging.warning(
-                        "Cannot remove old chunk %s: drive %s is unavailable",
-                        old_file_id,
-                        location
-                    )
-                    continue
-
-                try:
-                    if not target_drive.delete(old_file_id):
-                        logging.warning(
-                            "Could not remove old chunk %s from drive %s",
-                            old_file_id,
-                            location
-                        )
-                except Exception:
-                    logging.exception(
-                        "Error removing old chunk %s from drive %s",
-                        old_file_id,
-                        location
-                    )
 
     # ---------------------------------------------------------
     # File deletion
@@ -833,34 +752,6 @@ class NetdriveFilesystem(AbstractedFS):
 
         if not file.delete():
             logging.warning(f"Orphaned chunks for {record.identifier}")
-
-        # After the file's been deleted (or not), delete the database record regardless.
-        # This way the file will at least appear to disappear.
-        # TODO: Make a clean-up task that checks for orphaned files once per week
-        with get_session() as session:
-
-            db_file_record = (
-                session.query(tables.file_record)
-                .filter(
-                    tables.file_record.identifier == record.identifier
-                )
-                .one_or_none()
-            )
-
-            part_records = (
-                session.query(tables.part_record)
-                .filter(
-                    tables.part_record.file_id == record.identifier
-                )
-                .all()
-            )
-
-            if db_file_record is not None:
-                for item in part_records:
-                    session.delete(item)
-
-                session.delete(db_file_record)
-                session.commit()
 
     # ---------------------------------------------------------
     # Renaming and moving
@@ -1119,23 +1010,6 @@ class NetdriveFTPHandler(FTPHandler):
     max_cons = 256
     max_cons_per_ip = 5
     timeout = 300
-
-    def on_file_received(self, file):
-        """
-        Responsible for committing an upload once pyftpdlib reports the
-        transfer finished successfully. Pulls the matching buffer out of the
-        filesystem's pending uploads and saves its contents to Netdrive,
-        printing an error message if saving fails.
-        """
-        buffer = self.fs.uploads.pop(file, None)
-
-        if buffer is not None and not buffer.closed:
-            try:
-                buffer.filesystem.save_file(buffer.path, buffer)
-            except OSError as err:
-                logging.error(f"Failed to save {buffer.path}", exc_info=err)
-            finally:
-                buffer.close()
 
     def on_incomplete_file_received(self, file):
         """

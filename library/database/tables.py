@@ -1,5 +1,5 @@
+from sqlalchemy import ForeignKey, UniqueConstraint, CheckConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy import ForeignKey, UniqueConstraint
 from sqlalchemy import (
     Text,
     Integer,
@@ -27,21 +27,30 @@ class part_record(Base):
 
     # Part ID is not used.
     part_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    file_id: Mapped[str] = mapped_column(Text, ForeignKey("file_records.identifier"), nullable=False)
+    file_id: Mapped[str] = mapped_column(Text, nullable=False)  # Set by a UUID4
     # What sequence it is, and thefore in what sequence it should be reconstructed. Lowest = First part of file
     part_sequence: Mapped[int] = mapped_column(Integer)
     location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"), nullable=False)
 
 class drive_record(Base):
     __tablename__ = "drive_records"
-    __table_args__ = (UniqueConstraint("machine_id", "directory"),)
+    __table_args__ = (
+        UniqueConstraint("machine_id", "directory"),
+        CheckConstraint(
+            "NOT (replication AND parity)",
+            name="check_replication_or_parity"
+        ),
+    )
 
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     machine_id: Mapped[str] = mapped_column(Text)
     directory: Mapped[str] = mapped_column(Text)
-    # Whether or not the drive is meant for data parity.
+    # Whether or not the drive is meant for data replication.
     replication: Mapped[bool] = mapped_column(Boolean, default=False)
-    # TODO: Add a feature for maximum size usage below disk's actual capacity
+    # Whether or not the drive is used for data parity
+    parity: Mapped[bool] = mapped_column(Boolean, default=False)
+    # TODO: Make the code obey this variable.
+    max_usage: Mapped[int] = mapped_column(Integer, default=100, nullable=False)  # Measured in percentage
 
 class machine_record(Base):
     __tablename__ = "machine_records"

@@ -29,7 +29,7 @@ logging.basicConfig(
     style="{",
 )
 
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi import FastAPI, Request, HTTPException
 from library.database.manage import get_session
 from starlette.requests import ClientDisconnect
@@ -45,6 +45,7 @@ import tempfile
 import asyncio
 import uvicorn
 import shutil
+import queue
 import sys
 
 if "--setup-db" in sys.argv:
@@ -155,6 +156,28 @@ def local_drive_path(drive_id: str) -> str:
 
     return directory
 
+def get_local_drive(drive_id: str) -> storage.drive:
+    """
+    Find a drive belonging to this machine and return its drive object.
+    """
+    with get_session() as session:
+        record = (
+            session.query(tables.drive_record)
+            .filter(tables.drive_record.identifier == drive_id)
+            .one_or_none()
+        )
+
+        if record is None:
+            raise HTTPException(404, "Unknown drive.")
+
+        directory = record.directory
+        machine_id = record.machine_id
+
+    if machine_id != storage.local_machine_id:
+        raise HTTPException(400, "That drive is not on this machine.")
+
+    return storage.drive(directory, drive_id, machine_id)
+
 def chunk_path(drive_id: str, file_id: str) -> str:
     """ Full path of one chunk on a local drive. """
     # file_id becomes a file name, so refuse anything that could point outside the drive folder.
@@ -165,59 +188,95 @@ def chunk_path(drive_id: str, file_id: str) -> str:
 # ---------------------------------------------------------------------------------------
 # Node-to-node routes. That's one chunk, one local drive, and no calls to other machines.
 # ---------------------------------------------------------------------------------------
-@fastapp.post("/chunk/{drive_id}/{file_id}")
-async def chunk_write(request: Request, drive_id: str, file_id: str):
-    """ Store ONE chunk on one of this machine's drives. """
-    path = chunk_path(drive_id, file_id)
-    # An empty chunk is valid (tiny files split across many drives).
+@fastapp.post("/chunk/{drive_id}/{file_id}/{sequence_id}")
+async def chunk_write(request: Request, drive_id: str, file_id: str, sequence_id: int):
+    """Store ONE part of a file using the drive class."""
+    target_drive = get_local_drive(drive_id)
+
+    blocks = queue.Queue(maxsize=8)
+    finished = object()
+
+    def block_generator():
+        while True:
+            block = blocks.get()
+
+            if block is finished:
+                break
+
+            if isinstance(block, Exception):
+                raise OSError("Incoming chunk stream failed.") from block
+
+            yield block
+
+    # Run the synchronous drive.write() in a background thread.
+    writer = asyncio.create_task(
+        asyncio.to_thread(
+            target_drive.write,
+            block_generator(),
+            file_id,
+            sequence_id
+        )
+    )
+
     try:
-        with open(path, "wb") as f:
-            async for block in request.stream():
-                await asyncio.to_thread(f.write, block)
-    except (ClientDisconnect, OSError) as err:
-        logging.error(f"Chunk write failed for {path}: {err!r}")
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        async for block in request.stream():
+            await asyncio.to_thread(blocks.put, block)
+
+    except Exception as err:
+        logging.error(f"Chunk upload failed: {err!r}")
+        await asyncio.to_thread(blocks.put, err)
+        await writer
+        raise HTTPException(500, "Failed to receive chunk.")
+
+    await asyncio.to_thread(blocks.put, finished)
+
+    if not await writer:
         raise HTTPException(500, "Failed to write chunk.")
 
     return HTMLResponse("ok", status_code=200)
 
-@fastapp.get("/chunk/{drive_id}/{file_id}")
-def chunk_read(request: Request, drive_id: str, file_id: str):
-    """ Return ONE chunk from one of this machine's drives. """
-    path = chunk_path(drive_id, file_id)
+@fastapp.get("/chunk/{drive_id}/{file_id}/{sequence_id}")
+def chunk_read(request: Request, drive_id: str, file_id: str, sequence_id: int):
+    """Return ONE part of a file using the drive class."""
+    target_drive = get_local_drive(drive_id)
 
-    if not os.path.isfile(path):
+    try:
+        return StreamingResponse(
+            target_drive.iter_read(file_id, sequence_id),
+            media_type="application/octet-stream"
+        )
+    except OSError as err:
+        logging.error("Chunk read failed.", exc_info=err)
         raise HTTPException(404, "Chunk not found.")
-
-    return FileResponse(path, media_type="application/octet-stream")
 
 @fastapp.delete("/chunk/{drive_id}/{file_id}")
 def chunk_delete(request: Request, drive_id: str, file_id: str):
-    """ Delete ONE chunk from one of this machine's drives. """
-    path = chunk_path(drive_id, file_id)
+    """Delete ALL parts of a file using the drive class."""
+    if file_id in ("", ".", "..") or os.path.basename(file_id) != file_id:
+        raise HTTPException(400, "Invalid file id.")
 
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        pass  # Already gone counts as deleted.
-    except OSError as err:
-        logging.error(f"Chunk delete failed for {path}: {err}")
-        raise HTTPException(500, "Failed to delete chunk.")
+    target_drive = get_local_drive(drive_id)
+
+    if not target_drive.delete(file_id):
+        raise HTTPException(500, "Failed to delete chunks.")
 
     return HTMLResponse("ok", status_code=200)
 
 @fastapp.get("/chunk-usage/{drive_id}")
 def chunk_usage(request: Request, drive_id: str):
-    """ Report disk space for one of this machine's drives, so other nodes can plan their splits. """
-    directory = local_drive_path(drive_id)
-    if not os.path.isdir(directory):
+    """Report disk space for one of this machine's drives."""
+    target_drive = get_local_drive(drive_id)
+
+    if not os.path.isdir(target_drive.path):
         raise HTTPException(404, "Drive folder is missing on this machine.")
 
-    usage = shutil.disk_usage(directory)
-    return JSONResponse({"total": usage.total, "used": usage.used, "free": usage.free})
+    usage = shutil.disk_usage(target_drive.path)
+
+    return JSONResponse({
+        "total": usage.total,
+        "used": usage.used,
+        "free": usage.free
+    })
 
 # ------------------------------------------------------------------------------
 # Client-facing routes. These use file_record/array and may talk to other nodes.

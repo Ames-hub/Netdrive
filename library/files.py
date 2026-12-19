@@ -43,7 +43,7 @@ class file_record:
         """
         if not self.exists:
             self.exists = True
-        return self.array.write_stream(source, size, self.file_id)
+        return self.array.write(source, size, self.file_id)
 
     def delete(self):
         return self.array.delete_file(self.file_id)
