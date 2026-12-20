@@ -25,11 +25,20 @@ class part_record(Base):
     __tablename__ = "part_records"
     __table_args__ = (UniqueConstraint("file_id", "part_sequence"),)
 
-    # Part ID is not used.
     part_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     file_id: Mapped[str] = mapped_column(Text, nullable=False)  # Set by a UUID4
     # What sequence it is, and thefore in what sequence it should be reconstructed. Lowest = First part of file
     part_sequence: Mapped[int] = mapped_column(Integer)
+    location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"), nullable=False)
+
+class parity_record(Base):
+    __tablename__ = "parity_records"
+    __table_args__ = (UniqueConstraint("parity_id", "part_sequence"),)
+
+    # Parity ID is used as the file name in the system.
+    parity_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    file_id: Mapped[str] = mapped_column(Text, ForeignKey("file_records.identifier"), nullable=False)  # Set by a UUID4
+    # What sequence it is, and thefore in what sequence it should be reconstructed. Lowest = First part of file
     location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"), nullable=False)
 
 class drive_record(Base):

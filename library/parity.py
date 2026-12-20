@@ -15,12 +15,46 @@ class parity:
                 .filter(tables.drive_record.parity == True)
                 .all()
             )
-        return drives
+        return [
+            storage.drive(d.directory, d.identifier, d.machine_id) for d in drives
+        ]
 
-    def generate_parity(self, file_bytes:bytes, block_counts=4):
+    def get_free_parity_drive(self) -> storage.drive | None:
+        most_free_drive_list = sorted(self.parity_drives, key="free")
+        if len(most_free_drive_list) != 0:
+            return most_free_drive_list[0]
+        else:
+            return None
+    
+    def save_parity(self, parity_blocks:list[bytes], file_id:str):
+        """
+        Saves the parity for a specific file
+        """
+        # TODO: Make this split the parity file into multiple bits if its a large parity file
+        file_id = storage.gen_file_id()
+        drive = self.get_free_parity_drive()
+        if not drive:
+            return False
+
+        success = drive.write(parity_blocks, file_id=file_id, sequence_id=0)
+        if success:
+            with get_session() as session:
+                record = tables.parity_record(
+                    parity_id=file_id,
+                    file_id=file_id,
+                    location=drive.uuid,
+                )
+                session.add(record)
+                session.commit()
+            return True
+        else:
+            return False
+
+    def create_parity(self, file_bytes:bytes, block_counts=4) -> list[bytes]:
         """
         Generates the maths for parity reconstruction.
         block counts are how many total pieces the file was split into.
+        Returns the blocks of data specifically meant for parity.
         """
         encoder = Encoder(block_counts, block_counts + self.parity_drive_count)
 
