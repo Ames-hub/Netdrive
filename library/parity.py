@@ -20,6 +20,10 @@ class parity:
         ]
 
     def get_free_parity_drive(self) -> storage.drive | None:
+        """
+        Returns the parity drive with the most available storage
+        """
+        # TODO: Check this works as intended
         most_free_drive_list = sorted(self.parity_drives, key="free")
         if len(most_free_drive_list) != 0:
             return most_free_drive_list[0]
@@ -30,12 +34,12 @@ class parity:
         """
         Saves the parity for a specific file
         """
-        # TODO: Make this split the parity file into multiple bits if its a large parity file
         file_id = storage.gen_file_id()
         drive = self.get_free_parity_drive()
         if not drive:
             return False
 
+        # TODO: Make this split the parity file into multiple bits if its a large parity file
         success = drive.write(parity_blocks, file_id=file_id, sequence_id=0)
         if success:
             with get_session() as session:
@@ -56,6 +60,7 @@ class parity:
         block counts are how many total pieces the file was split into.
         Returns the blocks of data specifically meant for parity.
         """
+        # TODO: Confirm the parity file can be used to reconstruct data
         encoder = Encoder(block_counts, block_counts + self.parity_drive_count)
 
         # Divide data into equal-sized pieces.
