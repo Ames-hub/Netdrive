@@ -26,6 +26,7 @@ class file_record(Base):
     # TODO: Add these to FTP Meta-data for files.
     creation_time: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
     last_modified: Mapped[datetime] = mapped_column(DateTime, nullable=True, default=None)
+    # TODO: Make this get tracked
     last_accessed: Mapped[datetime] = mapped_column(DateTime, nullable=True, default=None)
 
 class part_record(Base):
@@ -37,17 +38,19 @@ class part_record(Base):
     # What sequence it is, and thefore in what sequence it should be reconstructed. Lowest = First part of file
     sequence_number: Mapped[int] = mapped_column(Integer)
     location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"), nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
 
 class parity_record(Base):
     __tablename__ = "parity_records"
-    __table_args__ = (UniqueConstraint("parity_id", "part_sequence"),)
 
     # Parity ID is used as the file name in the system.
-    parity_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parity_id: Mapped[str] = mapped_column(Text, primary_key=True)
     file_id: Mapped[str] = mapped_column(Text, ForeignKey("file_records.identifier"), nullable=False)  # Set by a UUID4
     location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"), nullable=False)  # A drive's ID
     # The part that this is a parity for 
-    part_sequence: Mapped[int] = mapped_column(Integer)
+    sequence_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # How many files were generated for the record
+    parity_count: Mapped[int] = mapped_column(Integer)
 
 class drive_record(Base):
     __tablename__ = "drive_records"

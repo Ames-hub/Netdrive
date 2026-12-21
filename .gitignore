@@ -3,4 +3,5 @@ venv
 logs
 __pycache__
 fs
+fsparity
 netdrive.sqlite

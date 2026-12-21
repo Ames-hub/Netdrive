@@ -3,6 +3,8 @@ from library.database import tables
 from library import storage
 import uuid
 
+GIGABYTE_BYTES = 1000000000
+
 def save_drive(drive_path: str, machine_id: str) -> str:
     """Registers a drive in the database and returns its uuid."""
     with get_session() as session:
@@ -26,10 +28,39 @@ def save_drive(drive_path: str, machine_id: str) -> str:
 
     return drive_id
 
-def get_drives() -> list[storage.drive]:
+def get_drives(allow_parity_drives:bool=False, allow_replication_drives:bool=False) -> list[storage.drive]:
     with get_session() as session:
-        records = session.query(tables.drive_record).all()
+        records = session.query(tables.drive_record)
+        
+        if not allow_parity_drives:
+            records = records.filter(tables.drive_record.parity == False)
+        if not allow_replication_drives:
+            records = records.filter(tables.drive_record.replication == False)
+
+        records = records.all()
+
         # Copy the values out before the session closes.
         rows = [(r.directory, r.identifier, r.machine_id) for r in records]
 
     return [storage.drive(drive_uuid) for _, drive_uuid, _ in rows]
+
+def get_parity_drives():
+    with get_session() as session:
+        drives = (
+            session.query(tables.drive_record)
+            .filter(tables.drive_record.parity == True)
+            .all()
+        )
+    return [
+        storage.drive(d.identifier) for d in drives
+    ]
+
+def get_free_parity_drive(parity_drives: list[storage.drive]) -> storage.drive | None:
+    """
+    Returns the parity drive with the most available storage
+    """
+    # TODO: Check this works as intended
+    best = max(parity_drives, key=lambda d: d.free, default=None)
+    if best is None or best.free < GIGABYTE_BYTES:
+        return None
+    return best

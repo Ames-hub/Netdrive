@@ -2,10 +2,10 @@ from sqlalchemy.exc import OperationalError, IntegrityError
 from library.database.manage import get_session
 from library.database import tables
 from library import helpers
-from library import parity
 import threading
 import requests
 import logging
+import hashlib
 import shutil
 import queue
 import math
@@ -40,6 +40,11 @@ def read_range(source, start: int, length: int, block_size: int = STREAM_BLOCK_S
 
         remaining -= len(block)
         yield block
+
+class errors:
+    class DriveTypeError(Exception):
+        def __init__(self, msg:str):
+            super().__init__(msg)
 
 class drive:
     def __init__(self, drive_uuid: str):
@@ -113,6 +118,9 @@ class drive:
             file_path = os.path.join(self.path, f"{file_id}-{sequence_id}")
 
             try:
+                if not os.path.exists(file_path):
+                    logging.warning(f"Could not find sequence {sequence_id} for file {file_id}")
+                    return False
                 with open(file_path, "rb") as f:
                     return f.read()
             except OSError as err:
@@ -173,14 +181,16 @@ class drive:
         the whole piece in memory.
         """
         if isinstance(blocks, bytes):
-            blocks = [blocks]
+            blocks = iter([blocks])
 
         if self.machine.identifier == local_machine_id:
             file_path = os.path.join(self.path, f"{file_id}-{sequence_id}")
             try:
+                digest = hashlib.sha256()
                 with open(file_path, "wb") as f:
                     for block in blocks:
                         f.write(block)
+                        digest.update(block)
                 self.determine_open_space()
             except OSError as err:
                 logging.error("There was an error attempting to write a file to the file system", exc_info=err)
@@ -198,7 +208,8 @@ class drive:
                         record = tables.part_record(
                             file_id=file_id,
                             sequence_number=sequence_id,
-                            location=self.uuid
+                            location=self.uuid,
+                            sha256=digest.hexdigest()
                         )
                         session.add(record)
                         session.commit()
@@ -568,10 +579,16 @@ class array_writer:
 
 class array:
     def __init__(self, drives: list[drive]):
+        for drive in drives:
+            if drive.data.parity:
+                raise errors.DriveTypeError("Wrong type of drive, cannot use parity drives for storage.")
+            elif drive.data.replication:
+                raise errors.DriveTypeError("Wrong type of drive, cannot use replication drives for storage.")
         self.drives = drives
         self.accepting_drives = None
 
     def write_file(self, file: bytes, file_id: str | None = None) -> bool:
+        # TODO: Make this write async, so all file parts write at the same moment.
         if not self.drives:
             logging.warning("No drives have been registered with Netdrive for a write to be done!")
             return False
@@ -590,9 +607,7 @@ class array:
                     break
 
                 accepting_drives = available
-
             self.accepting_drives = accepting_drives
-
         accepting_drives = self.accepting_drives
 
         if not accepting_drives:
@@ -679,6 +694,7 @@ class array:
         return True
 
     def read_file(self, file_id: str) -> bytes | None:
+        # TODO: Make this read async, so all file parts are fetched at the same moment.
         with get_session() as session:
             records = (
                 session.query(tables.part_record)

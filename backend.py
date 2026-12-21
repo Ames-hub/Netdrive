@@ -31,12 +31,12 @@ logging.basicConfig(
 
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi import FastAPI, Request, HTTPException
+from library import filesystem, parity, integrity
 from library.database.manage import get_session
 from starlette.requests import ClientDisconnect
 from library import helpers, drives, storage
 from library.database import tables, manage
 from library.files import file_record
-from library import filesystem
 from datetime import datetime
 from library import cli
 import mimetypes
@@ -47,6 +47,10 @@ import uvicorn
 import shutil
 import queue
 import sys
+
+manage.initialize()
+manage.modernize()
+integrity.check_files()
 
 if "--setup-db" in sys.argv:
     username = input("DB Username >>> ")
@@ -378,6 +382,15 @@ ftp_thread = threading.Thread(
 )
 
 ftp_thread.start()
+
+# Start the parity worker in its own thread.
+parity_thread = threading.Thread(
+    target=lambda: asyncio.run(parity.parity_worker()),
+    name="Netdrive parity",
+    daemon=True
+)
+
+parity_thread.start()
 
 config = uvicorn.Config(
     fastapp,

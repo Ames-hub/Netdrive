@@ -1,5 +1,5 @@
+from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import OperationalError
-from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from library.database.tables import *
 from library import helpers
@@ -91,7 +91,7 @@ def wait_for_db(url: str, retries: int = 30, delay: int = 2) -> bool:
     logging.error("Database never became reachable.")
     return False
 
-def initialize() -> bool:   
+def initialize() -> bool:
     if force_sqlite is True:
         url = sqlite_url()
     else:
@@ -107,3 +107,58 @@ def initialize() -> bool:
     Base.metadata.create_all(bind=engine)
     logging.info("Database ready and schema upgraded.")
     return True
+
+def modernize() -> None:
+    """
+    Auto-sync database schema:
+    - Creates missing tables
+    - Adds missing columns
+    - Does NOT remove or modify existing columns
+    Safe for SQLite and PostgreSQL.
+    """
+
+    global engine
+
+    if engine is None:
+        initialize()
+
+    inspector = inspect(engine)
+
+    existing_tables = set(inspector.get_table_names())
+    model_tables = Base.metadata.tables
+
+    with engine.begin() as conn:
+        for table_name, table in model_tables.items():
+            if table_name not in existing_tables:
+                logging.info(f"Creating missing table: {table_name}")
+                table.create(bind=conn)
+                continue
+
+            existing_columns = {col["name"] for col in inspector.get_columns(table_name)}
+
+            for column in table.columns:
+                if column.name not in existing_columns:
+                    logging.info(f"Adding missing column '{column.name}' to '{table_name}'")
+
+                    # Compile column type for current dialect
+                    column_type = column.type.compile(engine.dialect)
+
+                    nullable = "NULL" if column.nullable else "NOT NULL"
+
+                    default_clause = ""
+                    if column.default is not None and hasattr(column.default, "arg"):
+                        default_value = column.default.arg
+                        if isinstance(default_value, str):
+                            default_clause = f" DEFAULT '{default_value}'"
+                        else:
+                            default_clause = f" DEFAULT {default_value}"
+
+                    sql = (
+                        f"ALTER TABLE {table_name} "
+                        f"ADD COLUMN {column.name} {column_type} "
+                        f"{nullable}{default_clause}"
+                    )
+
+                    conn.execute(text(sql))
+
+    logging.info("Database schema auto-synchronized.")

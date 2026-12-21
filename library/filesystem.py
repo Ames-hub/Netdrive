@@ -54,19 +54,26 @@ class upload_buffer(io.RawIOBase):
         self.filesystem = filesystem
         self.path = path
         self.name = path
+        self.writer = None
+        self.committed = False
+        self.failed = False
 
         # Give this upload its own identifier. Existing files remain untouched
         # until the new upload has completed successfully.
         self.file_id = gen_file_id()
         self.file = file_record(self.file_id)
 
-        self.writer = self.file.array.create_writer(self.file_id)
+        try:
+            self.file_id = gen_file_id()
+            self.file = file_record(self.file_id)
+            self.writer = self.file.array.create_writer(self.file_id)
+        except Exception:
+            logging.exception("Could not start upload for %s", path)
+            raise
 
         # Position is a byte location in a file, so positon 0 = byte 1.
         self.position = 0
         self.sha256 = hashlib.sha256()
-        self.committed = False
-        self.failed = False
 
     def readable(self):
         return False
@@ -125,7 +132,8 @@ class upload_buffer(io.RawIOBase):
             return
 
         self.failed = True
-        self.writer.abort()
+        if self.writer is not None:
+            self.writer.abort()
 
     def close(self):
         """
@@ -919,9 +927,9 @@ class NetdriveFilesystem(AbstractedFS):
                 0,
                 0,
                 file.size_bytes,
-                file.last_accessed.timestamp() if file.last_accessed else None,
-                file.last_modified.timestamp() if file.last_modified else None,
-                file.creation_time.timestamp(),
+                file.last_accessed.timestamp() if file.last_accessed else now,
+                file.last_modified.timestamp() if file.last_modified else now,
+                file.creation_time.timestamp() if file.creation_time else now,
             ))
 
         raise OSError(errno.ENOENT, "Path not found", path)
