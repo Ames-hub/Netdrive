@@ -1,4 +1,4 @@
-from library.database import tables
+from library.database import tables, manage
 import socket
 import uuid
 import json
@@ -13,6 +13,15 @@ def get_root_dir():
 
 ROOT_DIR = get_root_dir()
 config_dir = os.path.join(ROOT_DIR, "settings.json")
+
+def get_drive_data(drive_uuid: str) -> tables.drive_record:
+    with manage.get_session() as session:
+        drive_record = (
+            session.query(tables.drive_record)
+            .filter(tables.drive_record.identifier == drive_uuid)
+            .one_or_none()
+        )
+    return drive_record
 
 def get_local_machine_id():
     with open(config_dir, "r") as f:

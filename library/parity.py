@@ -3,10 +3,20 @@ from library.database import tables
 from zfec import Encoder, Decoder
 from library import storage
 
-class parity:
-    def __init__(self):
+class parityfile:
+    def __init__(self, file_id:str):
         self.parity_drives = self.get_parity_drives()
         self.parity_drive_count = len(self.parity_drives)
+        self.file_id = file_id
+
+    def check_has_parity(self):
+        with get_session() as session:
+            record = (
+                session.query(tables.parity_record)
+                .filter(tables.parity_record.file_id == self.file_id)
+                .one_or_none()
+            )
+        return record is not None
 
     def get_parity_drives(self):
         with get_session() as session:
@@ -16,8 +26,11 @@ class parity:
                 .all()
             )
         return [
-            storage.drive(d.directory, d.identifier, d.machine_id) for d in drives
+            storage.drive(d.identifier) for d in drives
         ]
+
+    def get_parity_enabled(self) -> bool:
+        return self.parity_drive_count > 0  # Parity enabled if drive count > 0
 
     def get_free_parity_drive(self) -> storage.drive | None:
         """
@@ -30,22 +43,22 @@ class parity:
         else:
             return None
     
-    def save_parity(self, parity_blocks:list[bytes], file_id:str):
+    def save_parity(self, parity_blocks:list[bytes]):
         """
         Saves the parity for a specific file
         """
-        file_id = storage.gen_file_id()
+        parity_id = storage.gen_file_id()
         drive = self.get_free_parity_drive()
         if not drive:
             return False
 
         # TODO: Make this split the parity file into multiple bits if its a large parity file
-        success = drive.write(parity_blocks, file_id=file_id, sequence_id=0)
+        success = drive.write(parity_blocks, file_id=parity_id, sequence_id=0, write_record=False)
         if success:
             with get_session() as session:
                 record = tables.parity_record(
-                    parity_id=file_id,
-                    file_id=file_id,
+                    parity_id=parity_id,
+                    file_id=self.file_id,
                     location=drive.uuid,
                 )
                 session.add(record)
@@ -54,12 +67,37 @@ class parity:
         else:
             return False
 
-    def create_parity(self, file_bytes:bytes, block_counts=4) -> list[bytes]:
+    def create_parity(self) -> list[bytes]:
         """
         Generates the maths for parity reconstruction.
         block counts are how many total pieces the file was split into.
         Returns the blocks of data specifically meant for parity.
         """
+        with get_session() as session:
+            file_record = (
+                session.query(tables.file_record)
+                .filter(tables.file_record.identifier == self.file_id)
+                .one_or_none()
+            )
+            part_records = (
+                session.query(tables.part_record)
+                .filter(tables.part_record.file_id == self.file_id)
+                .all()
+            ) 
+            if not file_record:
+                return False
+            if not part_records:
+                return False
+
+        block_counts = len(part_records)
+        drive = storage.drive()
+        file_bytes = []
+        for part in part_records:
+            data = drive.read(file_id=self.file_id, sequence_id=part.sequence_number)
+            if not data:
+                return False
+            file_bytes.append(data)
+
         # TODO: Confirm the parity file can be used to reconstruct data
         encoder = Encoder(block_counts, block_counts + self.parity_drive_count)
 
@@ -73,6 +111,17 @@ class parity:
         ]
 
         return encoder.encode(pieces, list(range(block_counts + self.parity_drive_count)))
+
+    def write_parity(self, file_id:str) -> bool:
+        """
+        Creates and then saves parity and returns success.
+        """
+        parity = self.create_parity(file_id)
+        success = self.save_parity(parity, file_id)
+        if not parity or not success:
+            return False
+        else:
+            return True
 
     def reconstruct_file(self, file_blocks: list[tuple[bytes, int]], original_size:int, block_counts=4):
         """

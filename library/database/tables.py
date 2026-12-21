@@ -4,8 +4,10 @@ from sqlalchemy import (
     Text,
     Integer,
     BigInteger,
-    Boolean
+    Boolean,
+    DateTime
 )
+from datetime import datetime
 
 class Base(DeclarativeBase):
     pass
@@ -20,15 +22,20 @@ class file_record(Base):
     # When simulating a file system, this is where it appears. It does not include the file name.
     directory: Mapped[str] = mapped_column(Text, default="/", nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    # TODO: Add these to FTP Meta-data for files.
+    creation_time: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    last_modified: Mapped[datetime] = mapped_column(DateTime, nullable=True, default=None)
+    last_accessed: Mapped[datetime] = mapped_column(DateTime, nullable=True, default=None)
 
 class part_record(Base):
     __tablename__ = "part_records"
-    __table_args__ = (UniqueConstraint("file_id", "part_sequence"),)
+    __table_args__ = (UniqueConstraint("file_id", "sequence_number"),)
 
     part_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     file_id: Mapped[str] = mapped_column(Text, nullable=False)  # Set by a UUID4
     # What sequence it is, and thefore in what sequence it should be reconstructed. Lowest = First part of file
-    part_sequence: Mapped[int] = mapped_column(Integer)
+    sequence_number: Mapped[int] = mapped_column(Integer)
     location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"), nullable=False)
 
 class parity_record(Base):
@@ -38,8 +45,9 @@ class parity_record(Base):
     # Parity ID is used as the file name in the system.
     parity_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     file_id: Mapped[str] = mapped_column(Text, ForeignKey("file_records.identifier"), nullable=False)  # Set by a UUID4
-    # What sequence it is, and thefore in what sequence it should be reconstructed. Lowest = First part of file
-    location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"), nullable=False)
+    location: Mapped[str] = mapped_column(Text, ForeignKey("drive_records.identifier"), nullable=False)  # A drive's ID
+    # The part that this is a parity for 
+    part_sequence: Mapped[int] = mapped_column(Integer)
 
 class drive_record(Base):
     __tablename__ = "drive_records"

@@ -32,4 +32,4 @@ def get_drives() -> list[storage.drive]:
         # Copy the values out before the session closes.
         rows = [(r.directory, r.identifier, r.machine_id) for r in records]
 
-    return [storage.drive(path, drive_uuid, machine_id) for path, drive_uuid, machine_id in rows]
+    return [storage.drive(drive_uuid) for _, drive_uuid, _ in rows]

@@ -2,6 +2,7 @@ from sqlalchemy.exc import OperationalError, IntegrityError
 from library.database.manage import get_session
 from library.database import tables
 from library import helpers
+from library import parity
 import threading
 import requests
 import logging
@@ -41,10 +42,11 @@ def read_range(source, start: int, length: int, block_size: int = STREAM_BLOCK_S
         yield block
 
 class drive:
-    def __init__(self, directory: str, drive_uuid: str, machine_id: str):
-        self.path = directory
+    def __init__(self, drive_uuid: str):
+        self.data = helpers.get_drive_data(drive_uuid)
+        self.path = self.data.directory
         self.uuid = drive_uuid
-        self.machine = machine(machine_id)
+        self.machine = machine(self.data.machine_id)
         self.online = False
         self.free = 0
         self.determine_open_space()
@@ -165,7 +167,7 @@ class drive:
             finally:
                 response.close()
 
-    def write(self, blocks, file_id: str, sequence_id: int) -> bool:
+    def write(self, blocks, file_id: str, sequence_id: int, write_record:bool=True) -> bool:
         """
         Write this drive's piece of a file from a generator of byte blocks, without holding
         the whole piece in memory.
@@ -190,19 +192,20 @@ class drive:
 
                 return False
 
-            with get_session() as session:
-                try:
-                    record = tables.part_record(
-                        file_id=file_id,
-                        part_sequence=sequence_id,
-                        location=self.uuid
-                    )
-                    session.add(record)
-                    session.commit()
-                except (OperationalError, IntegrityError) as err:
-                    logging.error("Error attempting to save part location for file", exc_info=err)
-                    session.rollback()
-                    return False
+            if write_record:
+                with get_session() as session:
+                    try:
+                        record = tables.part_record(
+                            file_id=file_id,
+                            sequence_number=sequence_id,
+                            location=self.uuid
+                        )
+                        session.add(record)
+                        session.commit()
+                    except (OperationalError, IntegrityError) as err:
+                        logging.error("Error attempting to save part location for file", exc_info=err)
+                        session.rollback()
+                        return False
 
             return True
         
@@ -680,7 +683,7 @@ class array:
             records = (
                 session.query(tables.part_record)
                 .filter_by(file_id=file_id)
-                .order_by(tables.part_record.part_sequence.asc())
+                .order_by(tables.part_record.sequence_number.asc())
                 .all()
             )
 
@@ -688,7 +691,7 @@ class array:
                 return None
 
             parts = [
-                (record.part_sequence, record.location)
+                (record.sequence_number, record.location)
                 for record in records
             ]
 
@@ -723,7 +726,7 @@ class array:
             records = (
                 session.query(tables.part_record)
                 .filter_by(file_id=file_id)
-                .order_by(tables.part_record.part_sequence.asc())
+                .order_by(tables.part_record.sequence_number.asc())
                 .all()
             )
 
@@ -731,7 +734,7 @@ class array:
                 return None
 
             parts = [
-                (record.part_sequence, record.location)
+                (record.sequence_number, record.location)
                 for record in records
             ]
 

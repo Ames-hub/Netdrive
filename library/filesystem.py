@@ -15,9 +15,11 @@ from library.storage import gen_file_id
 from library.files import file_record
 from library.database import tables
 from pyftpdlib.log import logger
+from datetime import datetime
 from sqlalchemy import or_
 import mimetypes
 import posixpath
+import hashlib
 import logging
 import errno
 import stat
@@ -62,6 +64,7 @@ class upload_buffer(io.RawIOBase):
 
         # Position is a byte location in a file, so positon 0 = byte 1.
         self.position = 0
+        self.sha256 = hashlib.sha256()
         self.committed = False
         self.failed = False
 
@@ -86,7 +89,10 @@ class upload_buffer(io.RawIOBase):
 
         try:
             written = self.writer.write(data)
+
+            self.sha256.update(data[:written])
             self.position += written
+
             return written
 
         except Exception:
@@ -678,6 +684,7 @@ class NetdriveFilesystem(AbstractedFS):
 
         # Complete all physical writes before touching the database.
         source.finish()
+        file_sha256 = source.sha256.hexdigest()
 
         try:
             with get_session() as session:
@@ -702,17 +709,23 @@ class NetdriveFilesystem(AbstractedFS):
                     record.identifier = new_file_id
                     record.size_bytes = size
                     record.mime_type = mime_type
+                    record.sha256 = file_sha256
+                    record.last_modified = datetime.now()
 
                     session.flush()
-
                 else:
+                    timenow = datetime.now()
                     # Create the file metadata.
                     record = tables.file_record(
                         identifier=new_file_id,
                         filename=filename,
                         mime_type=mime_type,
                         directory=directory,
-                        size_bytes=size
+                        size_bytes=size,
+                        sha256=file_sha256,
+                        creation_time=timenow,
+                        last_modified=None,  # Never modified, just created.
+                        last_accessed=timenow
                     )
 
                     session.add(record)
@@ -869,7 +882,7 @@ class NetdriveFilesystem(AbstractedFS):
 
     def stat(self, path):
         """
-        Responsible for building a fake os.stat result for a virtual path so
+        Responsible for building a os.stat result for a virtual path so
         pyftpdlib can show listings. Directories report a directory mode and
         zero size; files report a regular-file mode and their real size, which
         is found by reading the whole file. Raises ENOENT if the path does not
@@ -906,9 +919,9 @@ class NetdriveFilesystem(AbstractedFS):
                 0,
                 0,
                 file.size_bytes,
-                now,
-                now,
-                now
+                file.last_accessed.timestamp() if file.last_accessed else None,
+                file.last_modified.timestamp() if file.last_modified else None,
+                file.creation_time.timestamp(),
             ))
 
         raise OSError(errno.ENOENT, "Path not found", path)

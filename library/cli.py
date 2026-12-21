@@ -487,10 +487,10 @@ def machine_names() -> dict[str, str]:
     return names
 
 
-def check_drive(drive_id: str, path: str, machine_id: str) -> tuple[bool, int]:
+def check_drive(drive_id: str) -> tuple[bool, int]:
     """Returns (is it online, bytes free). Remote drives are asked over the network."""
     try:
-        drive = storage.drive(path, drive_id, machine_id)
+        drive = storage.drive(drive_id)
     except Exception:
         logging.exception("Couldn't check drive %s", drive_id)
         return False, 0
@@ -512,7 +512,7 @@ def list_drives():
     print("Checking each drive...\n")
 
     for drive_id, machine_id, path in rows:
-        online, free = check_drive(drive_id, path, machine_id)
+        online, free = check_drive(drive_id)
         status = f"online, {format_size(free)} free" if online else "offline"
 
         print(f"  {names.get(machine_id, machine_id[:8])}: {path}")
@@ -606,7 +606,7 @@ def remove_drive():
         return
 
     with manage.get_session() as session:
-        session.query(tables.drive_record).filter_by(identifier=drive_id).delete()
+        session.query(tables.drive_record).filter(tables.drive_record.identifier == drive_id).delete()
         session.commit()
 
     print("Removed. The folder itself and anything in it were left alone.")
@@ -645,7 +645,7 @@ def show_status():
     print(f"  Other machines:  {reachable} of {len(others)} reachable")
 
     drive_rows = all_drive_rows()
-    checks = [check_drive(d, p, m) for d, m, p in drive_rows]
+    checks = [check_drive(drive_id) for drive_id, _, _ in drive_rows]
     free_space = [free for online, free in checks if online]
 
     print(
