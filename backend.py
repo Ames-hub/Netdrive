@@ -174,13 +174,12 @@ def get_local_drive(drive_id: str) -> storage.drive:
         if record is None:
             raise HTTPException(404, "Unknown drive.")
 
-        directory = record.directory
         machine_id = record.machine_id
 
     if machine_id != storage.local_machine_id:
         raise HTTPException(400, "That drive is not on this machine.")
 
-    return storage.drive(directory, drive_id, machine_id)
+    return storage.drive(drive_id)
 
 def chunk_path(drive_id: str, file_id: str) -> str:
     """ Full path of one chunk on a local drive. """

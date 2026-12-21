@@ -694,6 +694,8 @@ class NetdriveFilesystem(AbstractedFS):
         source.finish()
         file_sha256 = source.sha256.hexdigest()
 
+        old_file_id = None
+
         try:
             with get_session() as session:
 
@@ -714,6 +716,7 @@ class NetdriveFilesystem(AbstractedFS):
 
                 if record is not None:
                     # Point the existing file entry at the new upload.
+                    old_file_id = record.identifier
                     record.identifier = new_file_id
                     record.size_bytes = size
                     record.mime_type = mime_type
@@ -749,6 +752,12 @@ class NetdriveFilesystem(AbstractedFS):
             raise
 
         source.committed = True
+        if old_file_id is not None:
+            try:
+                if not source.file.array.delete_file(old_file_id):
+                    logging.warning("Could not fully delete old version %s of %s", old_file_id, path)
+            except Exception:
+                logging.exception("Could not delete old version %s of %s", old_file_id, path)
 
     # ---------------------------------------------------------
     # File deletion

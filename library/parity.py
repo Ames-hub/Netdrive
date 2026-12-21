@@ -12,7 +12,18 @@ import queue
 last_run = datetime.min
 run_counts = 250
 DATA_BLOCKS = 4
+
 repair_queue = queue.SimpleQueue()
+make_queue = queue.SimpleQueue()
+
+def check_available():
+    parity_drives = drives.get_parity_drives()
+    if not len(parity_drives) > 0:
+        return False
+    drive = drives.get_free_parity_drive(parity_drives)
+    if not drive:
+        return False
+    return True
 
 async def parity_worker():
     """
@@ -23,11 +34,11 @@ async def parity_worker():
     global last_run, run_counts
     while running:
         # Make sure there are some parity drives to even use in the first place
-        drive_count = len(drives.get_parity_drives())
-        if not drive_count > 0:
+        if not check_available():
             await asyncio.sleep(120)
             continue
 
+        # Repair whatever files need repair
         try:
             file_id = repair_queue.get_nowait()
             pf = parityfile(file_id)
@@ -38,6 +49,16 @@ async def parity_worker():
         except queue.Empty:
             pass
 
+        # Make whatever files need their parity files
+        try:
+            file_id = make_queue.get_nowait()
+            pf = parityfile(file_id)
+            if not pf.check_has_parity():
+                await asyncio.to_thread(pf.create_parity)
+        except queue.Empty:
+            pass
+
+        # The bot's main "Check everything" loop
         try:
             if datetime.now() - last_run < timedelta(hours=6):
                 await asyncio.sleep(120)  # Sleep 2 minutes each time we check and its not time yet
@@ -99,6 +120,7 @@ class parityfile:
                 .filter(tables.parity_record.file_id == self.file_id)
                 .first()
             )
+            # TODO: have this physically verify that the parity file exists
         return record is not None
 
     def get_parity_enabled(self) -> bool:

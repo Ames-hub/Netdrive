@@ -804,7 +804,8 @@ class array:
                 continue
 
             try:
-                if not target_drive.delete(file_id):
+                del_result = target_drive.delete(file_id)
+                if not del_result:
                     success = False
             except Exception as err:
                 logging.error("Error attempting to delete a file", exc_info=err)
@@ -832,12 +833,28 @@ class array:
                     .all()
                 )
 
-                if db_file_record is not None:
-                    for item in part_records:
-                        session.delete(item)
+                parity_records = (
+                    session.query(tables.parity_record)
+                    .filter(
+                        tables.parity_record.file_id == file_id
+                    )
+                    .all()
+                )
 
+                for item in part_records:
+                    session.delete(item)
+
+                if db_file_record is not None:
                     session.delete(db_file_record)
-                    session.commit()
+
+                if parity_records:
+                    # Delete all of the parity copies
+                    for parity_item in parity_records:
+                        parity_drive = drive(parity_item.location)
+                        parity_drive.delete(parity_item.parity_id)
+                        session.delete(parity_item)
+
+                session.commit()
 
         return success
 

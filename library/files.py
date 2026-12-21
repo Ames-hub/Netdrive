@@ -1,6 +1,7 @@
 from library import drives as drive_conf, storage
 from library.database.manage import get_session
 from library.database import tables
+from library import parity
 import mimetypes
 
 class file_record:
@@ -17,6 +18,10 @@ class file_record:
             self.filename = self.record.filename
             self.mime_type = mimetypes.guess_type(self.filename)[0] or "application/octet-stream"
             self.exists = True
+
+        self.parity = parity.parityfile(file_id)
+        if not self.parity.check_has_parity() and parity.check_available():
+            parity.make_queue.put(file_id)
 
     def get_record(self) -> tables.file_record:
         with get_session() as session:
