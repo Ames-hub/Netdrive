@@ -21,7 +21,7 @@ class file_record:
 
         self.parity = parity.parityfile(file_id)
         if not self.parity.check_has_parity() and parity.check_available():
-            parity.make_queue.put(file_id)
+            parity.parity_make_queue.put(file_id)
 
     def get_record(self) -> tables.file_record:
         with get_session() as session:

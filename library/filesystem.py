@@ -11,6 +11,7 @@ from pyftpdlib.authorizers import DummyAuthorizer
 from library.database.manage import get_session
 from pyftpdlib.servers import ThreadedFTPServer
 from pyftpdlib.filesystems import AbstractedFS
+from library.parity import parity_make_queue
 from library.storage import gen_file_id
 from library.files import file_record
 from library.database import tables
@@ -722,7 +723,7 @@ class NetdriveFilesystem(AbstractedFS):
                     record.mime_type = mime_type
                     record.sha256 = file_sha256
                     record.last_modified = datetime.now()
-
+                
                     session.flush()
                 else:
                     timenow = datetime.now()
@@ -743,6 +744,8 @@ class NetdriveFilesystem(AbstractedFS):
                     session.flush()
 
                 session.commit()
+            # Schedule parity to be made for the new file
+            parity_make_queue.put(new_file_id)
 
         except Exception:
             logging.exception("Error attempting to save file metadata")

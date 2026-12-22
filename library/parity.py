@@ -14,7 +14,7 @@ run_counts = 250
 DATA_BLOCKS = 4
 
 repair_queue = queue.SimpleQueue()
-make_queue = queue.SimpleQueue()
+parity_make_queue = queue.SimpleQueue()
 
 def check_available():
     parity_drives = drives.get_parity_drives()
@@ -52,7 +52,7 @@ async def parity_worker():
 
         # Make whatever files need their parity files
         try:
-            file_id = make_queue.get_nowait()
+            file_id = parity_make_queue.get_nowait()
             pf = parityfile(file_id)
             if not pf.check_has_parity():
                 await asyncio.to_thread(pf.create_parity)
