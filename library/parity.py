@@ -29,6 +29,7 @@ async def parity_worker():
     """
     A bot that constantly checks files to see if they have parity files that need to be made, and 
     """
+    logging.info("Parity worker awake!")
     # Checks if the last run happened less than some hours ago
     running = True
     global last_run, run_counts
