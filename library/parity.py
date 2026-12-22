@@ -62,7 +62,6 @@ async def parity_worker():
         # The bot's main "Check everything" loop
         try:
             if datetime.now() - last_run < timedelta(hours=6):
-                await asyncio.sleep(120)  # Sleep 2 minutes each time we check and its not time yet
                 continue
 
             week_ago = datetime.now() - timedelta(days=7)

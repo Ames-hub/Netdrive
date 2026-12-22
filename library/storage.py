@@ -60,18 +60,32 @@ class drive:
         if self.machine.identifier == local_machine_id:
             if os.path.isdir(self.path):
                 self.online = True
-                self.free = shutil.disk_usage(self.path).free
+                usage = shutil.disk_usage(self.path)
+                free_bytes = usage.free
+                self.drive_total_bytes = usage.total
+                self.total_free_bytes = usage.free  # Duplicate data for later on, so we can see drive overflow on a panel. 
+                self.drive_used_bytes = usage.used
         elif self.machine.host:
             # The folder lives on another machine, so ask that machine how much room is left.
             try:
                 response = requests.get(f"{self.machine.host}/chunk-usage/{self.uuid}", timeout=5)
                 if response.status_code == 200:
                     self.online = True
-                    self.free = response.json()["free"]
+                    json_response = response.json()
+                    self.drive_total_bytes = json_response["total"]
+                    self.drive_used_bytes = json_response["used"]
+                    free_bytes = json_response["free"]
+                    self.total_free_bytes = json_response["free"]
             except (requests.RequestException, ValueError, KeyError):
                 pass
 
-        self.low_storage = self.free < 15_000_000_000  # Low storage = true if less than 15GB free.
+        # Hard-limit drives to only using what they're allowed 
+        self.total_allowed_bytes = self.drive_total_bytes * (self.data.max_usage / 100)
+        if free_bytes > self.total_allowed_bytes:
+            free_bytes = self.total_allowed_bytes
+
+        self.free = free_bytes
+        self.low_storage = self.free < 5_000_000_000  # Low storage = true if less than 5GB free.
 
     def get_record(self) -> tables.drive_record:
         with get_session() as session:

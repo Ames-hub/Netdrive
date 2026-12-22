@@ -565,7 +565,26 @@ def add_drive():
         print(f"\nCan't write to that folder: {err}")
         return
 
-    drive_id = drive_conf.save_drive(path, machine_id)
+    print()
+    role = menu("What is this drive for?", ["Data", "Replication", "Parity"])
+
+    if role is None:
+        print("\nCancelled. Nothing was added.")
+        return
+
+    usage_text = ask("Max usage percentage (1-100)", "100").rstrip("%")
+
+    if not (usage_text.isdecimal() and 1 <= int(usage_text) <= 100):
+        print("\nMax usage must be a whole number from 1 to 100. Nothing was added.")
+        return
+
+    drive_id = drive_conf.save_drive(
+        path,
+        machine_id,
+        for_replication=role == 1,
+        for_parity=role == 2,
+        max_usage=int(usage_text),
+    )
 
     print(f"\nDrive added (id {drive_id[:8]}). New uploads will be split across it too.")
 

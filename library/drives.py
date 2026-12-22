@@ -5,7 +5,7 @@ import uuid
 
 GIGABYTE_BYTES = 1000000000
 
-def save_drive(drive_path: str, machine_id: str) -> str:
+def save_drive(drive_path: str, machine_id: str, for_replication:bool=False, for_parity:bool=False, max_usage:int=100) -> str:
     """Registers a drive in the database and returns its uuid."""
     with get_session() as session:
         existing = (
@@ -16,12 +16,18 @@ def save_drive(drive_path: str, machine_id: str) -> str:
         if existing:
             return existing.identifier
 
+        if for_parity and for_replication:
+            raise AttributeError("Cannot be both a replication and parity drive!")
+
         drive_id = str(uuid.uuid4())
         session.add(
             tables.drive_record(
                 identifier=drive_id,
                 machine_id=machine_id,
-                directory=drive_path
+                directory=drive_path,
+                replication=for_replication,
+                parity=for_parity,
+                max_usage=max_usage,
             )
         )
         session.commit()
