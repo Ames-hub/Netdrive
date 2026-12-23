@@ -77,3 +77,10 @@ class machine_record(Base):
 
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     host: Mapped[str] = mapped_column(Text)
+
+class account(Base):
+    __tablename__ = "accounts"
+
+    username = Mapped[str] = mapped_column(Text, primary_key=True)
+    password = Mapped[str] = mapped_column(Text)
+    permissions = Mapped[int] = mapped_column(Integer)
