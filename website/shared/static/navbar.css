@@ -1,0 +1,15 @@
+body {
+    margin: 0;
+}
+
+#navbar {
+    height: 5dvh;
+    width: calc(100dvw - 2px);
+    border: 1px solid red;
+}
+
+#container {
+    height: calc(95dvh - 4px);
+    width: calc(100dvw - 2px);
+    border: 1px solid blue;
+}

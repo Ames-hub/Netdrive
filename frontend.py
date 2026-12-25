@@ -3,6 +3,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from datetime import datetime, timezone, timedelta
 from fastapi.staticfiles import StaticFiles
 from cryptography.x509.oid import NameOID
+from library.database import manage
 from cryptography import x509
 from datetime import datetime
 from library import helpers
@@ -14,6 +15,9 @@ import asyncio
 import uvicorn
 import sys
 import os
+
+manage.initialize()
+manage.modernize()
 
 os.makedirs("logs", exist_ok=True)
 date = datetime.now()

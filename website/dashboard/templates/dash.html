@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <title>Netdrive Login</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="stylesheet" href="/static/dashboard/dash.css">
+    </head>
+    <body>
+        <noscript>
+            <h2>JavaScript is disabled!</h2>
+            <p>Please enable JavaScript to use this site.</p>
+        </noscript>
+        {% include "navbar.html" %}
+        <div id="container">
+            <div id="drives">
+                {% for drive in drives %}
+                <a href="/drives/{{ drive.uuid }}">Drive '{{ drive.label }}'</a>
+                {% endfor %}
+            </div>
+        </div>
+    </body>
+    <script src="/static/dashboard/dash.js"></script>
+</html>

@@ -4,6 +4,7 @@ from library.database import tables
 from library import helpers
 import threading
 import requests
+import secrets
 import logging
 import hashlib
 import shutil
@@ -49,12 +50,40 @@ class errors:
 class drive:
     def __init__(self, drive_uuid: str):
         self.data = helpers.get_drive_data(drive_uuid)
+
+        if self.data.label:
+            self.label = self.data.label
+        else:
+            self.label = secrets.token_hex(3)  # Gens 6 key long label.
+            success = self.set_label(self.label)
+            if not success:
+                logging.warning(f"Failed to auto-create a drive label for drive {drive_uuid}.")
+
         self.path = self.data.directory
         self.uuid = drive_uuid
         self.machine = machine(self.data.machine_id)
         self.online = False
         self.free = 0
         self.determine_open_space()
+
+    def set_label(self, label:str) -> bool:
+        with get_session() as session:
+            record = (
+                session.query(tables.drive_record)
+                .filter(tables.drive_record.label == label)
+                .one_or_none()
+            )
+            if record:
+                try:
+                    record.label = label
+                    session.commit()
+                except IntegrityError:
+                    logging.warning(f"Just tried to set label for drive {self.uuid} to '{label}', but it was already taken.")
+                    return False
+            else:
+                return False
+
+        return True
 
     def determine_open_space(self):
         if self.machine.identifier == local_machine_id:

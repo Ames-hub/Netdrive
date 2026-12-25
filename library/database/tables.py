@@ -71,6 +71,7 @@ class drive_record(Base):
     parity: Mapped[bool] = mapped_column(Boolean, default=False)
     # TODO: Make the code obey this variable.
     max_usage: Mapped[int] = mapped_column(Integer, default=100, nullable=False)  # Measured in percentage
+    label: Mapped[str] = mapped_column(Text, nullable=True, default=None, unique=True)
 
 class machine_record(Base):
     __tablename__ = "machine_records"
