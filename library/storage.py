@@ -76,8 +76,18 @@ class drive:
                     self.drive_used_bytes = json_response["used"]
                     free_bytes = json_response["free"]
                     self.total_free_bytes = json_response["free"]
+                else:
+                    if response.status_code != 404:
+                        raise requests.RequestException()
+                    else:
+                        logging.warning(f"Cannot find the folder location of drive {self.uuid} on remote machine")
             except (requests.RequestException, ValueError, KeyError):
-                pass
+                logging.warning(f"Error determining open space for drive {self.uuid}, disabling drive")
+                self.online = False
+                self.drive_total_bytes = 0
+                self.drive_used_bytes = 0
+                free_bytes = 0
+                self.total_free_bytes = 0
 
         # Hard-limit drives to only using what they're allowed 
         self.total_allowed_bytes = self.drive_total_bytes * (self.data.max_usage / 100)

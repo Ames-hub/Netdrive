@@ -271,6 +271,7 @@ def chunk_usage(request: Request, drive_id: str):
     target_drive = get_local_drive(drive_id)
 
     if not os.path.isdir(target_drive.path):
+        logging.warning(f"Cannot find the folder location of drive {drive_id} on local machine")
         raise HTTPException(404, "Drive folder is missing on this machine.")
 
     usage = shutil.disk_usage(target_drive.path)

@@ -908,40 +908,26 @@ class NetdriveFilesystem(AbstractedFS):
         is found by reading the whole file. Raises ENOENT if the path does not
         exist.
         """
-
         path = self.normalize(path)
         now = time.time()
 
-        if self.isdir(path):
+        record = self.get_record(path)
 
-            return os.stat_result((
-                stat.S_IFDIR | 0o755,
-                2,
-                0,
-                2,
-                0,
-                0,
-                0,
-                now,
-                now,
-                now
-            ))
-
-        if self.isfile(path):
-
-            file = self.get_record(path)
-
+        if record is not None:
             return os.stat_result((
                 stat.S_IFREG | 0o644,
-                1,
-                0,
-                1,
-                0,
-                0,
-                file.size_bytes,
-                file.last_accessed.timestamp() if file.last_accessed else now,
-                file.last_modified.timestamp() if file.last_modified else now,
-                file.creation_time.timestamp() if file.creation_time else now,
+                1, 0, 1, 0, 0,
+                record.size_bytes,
+                record.last_accessed.timestamp() if record.last_accessed else now,
+                record.last_modified.timestamp() if record.last_modified else now,
+                record.creation_time.timestamp() if record.creation_time else now
+            ))
+
+        if self.isdir(path):
+            return os.stat_result((
+                stat.S_IFDIR | 0o755,
+                2, 0, 2, 0, 0,
+                0, now, now, now
             ))
 
         raise OSError(errno.ENOENT, "Path not found", path)
