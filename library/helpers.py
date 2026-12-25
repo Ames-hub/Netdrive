@@ -1,4 +1,3 @@
-from library.database import tables, manage
 import socket
 import uuid
 import json
@@ -14,7 +13,8 @@ def get_root_dir():
 ROOT_DIR = get_root_dir()
 config_dir = os.path.join(ROOT_DIR, "settings.json")
 
-def get_drive_data(drive_uuid: str) -> tables.drive_record:
+def get_drive_data(drive_uuid: str):
+    from library.database import tables, manage
     with manage.get_session() as session:
         drive_record = (
             session.query(tables.drive_record)
@@ -49,9 +49,9 @@ def guess_host(port: int = 8099) -> str:
 
 def register_machine(host: str) -> bool:
     """ Saves this machine, and the address other machines reach it at, to the database. """
-    from library.database.manage import get_session
+    from library.database import tables, manage
     machine_id = get_local_machine_id()
-    with get_session() as session:
+    with manage.get_session() as session:
         record = (
             session.query(tables.machine_record)
             .filter(tables.machine_record.identifier == machine_id)
@@ -65,9 +65,9 @@ def register_machine(host: str) -> bool:
     return True
 
 def check_registered():
-    from library.database.manage import get_session
+    from library.database import tables, manage
     machine_id = get_local_machine_id()
-    with get_session() as session:
+    with manage.get_session() as session:
         record = (
             session.query(tables.machine_record)
             .filter(tables.machine_record.identifier == machine_id)
@@ -78,3 +78,25 @@ def check_registered():
         else:
             return False
     return True
+
+def ensure_json_values():
+    with open('settings.json', 'r') as f:
+        data: json = json.load(f)
+        data['working_dir'] = ROOT_DIR
+        force_sqlite = data.get('force-sqlite', None)
+        APP_PORT = data.get("app-port", None)
+        use_ssl = data.get("use-ssl", None)
+
+    if force_sqlite is None:
+        force_sqlite = False
+        data['force-sqlite'] = False
+    if APP_PORT is None:
+        data['app-port'] = 8099
+        APP_PORT = 8099
+    if use_ssl is None:
+        data['use-ssl'] = False
+    
+    with open('settings.json', 'w') as f:
+        json.dump(data, f, indent=4)
+
+    return data
