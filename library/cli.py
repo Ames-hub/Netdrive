@@ -495,7 +495,7 @@ def check_drive(drive_id: str) -> tuple[bool, int]:
         logging.exception("Couldn't check drive %s", drive_id)
         return False, 0
 
-    return drive.online, drive.free
+    return drive.online, drive.available_bytes
 
 
 def list_drives():

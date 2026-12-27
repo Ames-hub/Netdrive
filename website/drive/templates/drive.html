@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <title>Netdrive Dash</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="stylesheet" href="/static/drive/drive.css">
+    </head>
+    <body>
+        <noscript>
+            <h2>JavaScript is disabled!</h2>
+            <p>Please enable JavaScript to use this site.</p>
+        </noscript>
+        {% include "navbar.html" %}
+        <div id="container">
+            <div id="drives_list">
+                {% for drive in drives %}
+                <div class="drive" data-link="/drives/{{ drive.uuid }}">
+                    <p>Drive '{{ drive.label }}'</p>
+                    <div class="drive-icons">
+                        <div class="drive-indicator">
+                            {% if drive.issues|length != 0 %}
+                                {% include "svgs/warning.svg" %}
+                            {% endif %}
+                        </div>
+                        {% include "svgs/drive.svg" %}
+                        <span class="drive-arrow">→</span>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    <script src="/static/drive/drive.js"></script>
+    </body>
+</html>

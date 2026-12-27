@@ -1,6 +1,18 @@
 <div id="navbar">
     <link rel="stylesheet" href="/static/shared/navbar.css">
-    <a href="/users">Users</a>
-    <a href="/storage">Storage</a>
-    <a href="/ftp">FTP</a>
+    <div id="navbar-items">
+        <a href="/users">
+            {% include "/svgs/nav/users.svg" %}
+            <span>Users</span>
+        </a>
+        <a href="/storage">
+            {% include "/svgs/nav/storage.svg" %}
+            <span>Storage</span>
+        </a>
+        <a href="/ftp">
+            {% include "/svgs/nav/ftp.svg" %}
+            <span>Files</span>
+        </a>
+    </div>
+    <h1>Netdrive</h1>
 </div>

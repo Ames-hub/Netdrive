@@ -66,7 +66,7 @@ def get_free_parity_drive(parity_drives: list[storage.drive]) -> storage.drive |
     Returns the parity drive with the most available storage
     """
     # TODO: Check this works as intended
-    best = max(parity_drives, key=lambda d: d.free, default=None)
-    if best is None or best.free < GIGABYTE_BYTES:
+    best = max(parity_drives, key=lambda d: d.available_bytes, default=None)
+    if best is None or best.unwritten_bytes < GIGABYTE_BYTES or best.available_bytes < 0:
         return None
     return best

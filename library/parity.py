@@ -16,7 +16,31 @@ DATA_BLOCKS = 4
 repair_queue = queue.SimpleQueue()
 parity_make_queue = queue.SimpleQueue()
 
+def check_okay():
+    """
+    Checks if the parity config is okay. This returns True if parity is disabled, but otherwise is meant to be.
+    Returns false if parity is impossible, but meant to be available.
+    """
+    parity_drives = drives.get_parity_drives()
+    # If there's some parity drives set, but none are free, return False
+    if len(parity_drives) > 0:
+        drive = drives.get_free_parity_drive(parity_drives)
+        if not drive:
+            logging.warning("No parity drive is free for usage! Please add more to fix this problem.")
+            return False
+
+    # If there's parity drives, but one or more of the parity drive's machine is not responding, return false.
+    for drive in parity_drives:
+        if not drive.online:
+            logging.warning(f"Parity drive {drive.uuid} is not responding! Lots of data is unlikely to be able to be reconstructed.")
+            return False
+
+    return True
+
 def check_available():
+    """
+    Checks if there's space to write parity files to, or parity drives to write into. 
+    """
     parity_drives = drives.get_parity_drives()
     if not len(parity_drives) > 0:
         return False
@@ -286,7 +310,7 @@ class parityfile:
         candidates = [storage.drive(r.identifier) for r in records]
         candidates = [
             d for d in candidates
-            if d.online and d.free - storage.DRIVE_RESERVE_BYTES >= len(data)
+            if d.online and d.available_bytes - storage.DRIVE_RESERVE_BYTES >= len(data)
         ]
         candidates.sort(key=lambda d: (d.uuid in used, -d.free))
 

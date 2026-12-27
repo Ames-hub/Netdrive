@@ -49,6 +49,7 @@ class errors:
 
 class drive:
     def __init__(self, drive_uuid: str):
+        self.uuid = drive_uuid
         self.data = helpers.get_drive_data(drive_uuid)
 
         if self.data.label:
@@ -60,11 +61,12 @@ class drive:
                 logging.warning(f"Failed to auto-create a drive label for drive {drive_uuid}.")
 
         self.path = self.data.directory
-        self.uuid = drive_uuid
         self.machine = machine(self.data.machine_id)
         self.online = False
-        self.free = 0
+        self.unwritten_bytes = 0
         self.determine_open_space()
+        # TODO: Make it figure out what issues the drive might have
+        self.issues = []
 
     def set_label(self, label:str) -> bool:
         with get_session() as session:
@@ -73,7 +75,13 @@ class drive:
                 .filter(tables.drive_record.label == label)
                 .one_or_none()
             )
-            if record:
+            if not record:
+                record = (
+                    session.query(tables.drive_record)
+                    .filter(tables.drive_record.identifier == self.uuid)
+                    .one_or_none()
+                )
+                # If not record, no other drive has that label.
                 try:
                     record.label = label
                     session.commit()
@@ -86,45 +94,61 @@ class drive:
         return True
 
     def determine_open_space(self):
+        """
+        Everything here describes this drive only, not the disk it sits on
+        """
+        self.online = False
+        self.total_bytes = 0  # This drive's share of the disk
+        self.total_used_bytes = 0  # Size of the files in this drive's folder
+        self.available_bytes = 0  # Share not yet used
+        self.unwritten_bytes = 0  # What can actually be written right now
+
         if self.machine.identifier == local_machine_id:
-            if os.path.isdir(self.path):
-                self.online = True
+            try:
                 usage = shutil.disk_usage(self.path)
-                free_bytes = usage.free
-                self.drive_total_bytes = usage.total
-                self.total_free_bytes = usage.free  # Duplicate data for later on, so we can see drive overflow on a panel. 
-                self.drive_used_bytes = usage.used
+                used = 0
+                with os.scandir(self.path) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_file(follow_symlinks=False):
+                                used += entry.stat(follow_symlinks=False).st_size
+                        except FileNotFoundError:
+                            pass  # Deleted while it was counting
+
+                self.total_bytes = int(usage.total * (self.data.max_usage / 100))
+                self.total_used_bytes = used
+                self.available_bytes = max(0, self.total_bytes - used)
+                # Other things on the disk can leave less room than the share allows
+                self.unwritten_bytes = min(self.available_bytes, usage.free)
+                self.online = True
+            except OSError:
+                logging.warning(f"Error determining open space for drive {self.uuid}, disabling drive", exc_info=True)
+
         elif self.machine.host:
-            # The folder lives on another machine, so ask that machine how much room is left.
+            # The other machine has already worked out this drive's figures, so use them as they are
             try:
                 response = requests.get(f"{self.machine.host}/chunk-usage/{self.uuid}", timeout=5)
-                if response.status_code == 200:
-                    self.online = True
-                    json_response = response.json()
-                    self.drive_total_bytes = json_response["total"]
-                    self.drive_used_bytes = json_response["used"]
-                    free_bytes = json_response["free"]
-                    self.total_free_bytes = json_response["free"]
-                else:
-                    if response.status_code != 404:
-                        raise requests.RequestException()
-                    else:
+                if response.status_code != 200:
+                    if response.status_code == 404:
                         logging.warning(f"Cannot find the folder location of drive {self.uuid} on remote machine")
+                    raise requests.RequestException()
+
+                json_response = response.json()
+                total = json_response["total"]
+                used = json_response["used"]
+                free = json_response["free"]
+                available = json_response["available"]
+
+                self.total_bytes = total
+                self.total_used_bytes = used
+                self.available_bytes = available
+                self.unwritten_bytes = free
+                self.online = True
             except (requests.RequestException, ValueError, KeyError):
                 logging.warning(f"Error determining open space for drive {self.uuid}, disabling drive")
-                self.online = False
-                self.drive_total_bytes = 0
-                self.drive_used_bytes = 0
-                free_bytes = 0
-                self.total_free_bytes = 0
 
-        # Hard-limit drives to only using what they're allowed 
-        self.total_allowed_bytes = self.drive_total_bytes * (self.data.max_usage / 100)
-        if free_bytes > self.total_allowed_bytes:
-            free_bytes = self.total_allowed_bytes
-
-        self.free = free_bytes
-        self.low_storage = self.free < 5_000_000_000  # Low storage = true if less than 5GB free.
+        self.total_allowed_bytes = self.total_bytes
+        self.low_storage = self.unwritten_bytes < 5_000_000_000  # Low storage = true if less than 5GB free.
 
     def get_record(self) -> tables.drive_record:
         with get_session() as session:
@@ -315,10 +339,10 @@ class array_writer:
         self.sequence_id = 0
 
         self.drives = [
-            (target_drive, target_drive.free - DRIVE_RESERVE_BYTES)
+            (target_drive, target_drive.available_bytes)
             for target_drive in storage_array.drives
             if target_drive.online
-            and target_drive.free > DRIVE_RESERVE_BYTES
+            and target_drive.low_storage is False
         ]
         logging.info(
             f"Upload {self.file_id}: {len(self.drives)} drives available, %.2f GB total usable capacity",
@@ -632,11 +656,50 @@ class array_writer:
 
 class array:
     def __init__(self, drives: list[drive]):
+        self.capacity = 0
+        self.capacity_used = 0
+
+        self.total_free_bytes = 0
+        self.total_bytes = 0
+        self.total_used_bytes = 0
+
+        self.total_parity_used = 0
+        self.total_parity_bytes = 0
+        self.total_parity_free = 0
+
+        self.total_replication_used = 0
+        self.total_replication_bytes = 0
+        self.total_replication_free = 0
+
+        self.parity_drive_count = 0
+        self.replication_drive_count = 0
+        self.storage_drive_count = 0
+
         for drive in drives:
+            # Add how much free space the drive has to how much this array has free
             if drive.data.parity:
-                raise errors.DriveTypeError("Wrong type of drive, cannot use parity drives for storage.")
+                self.total_parity_used += drive.total_used_bytes
+                self.total_parity_bytes += drive.total_bytes
+                self.total_parity_free += drive.available_bytes
+                self.parity_drive_count += 1
             elif drive.data.replication:
-                raise errors.DriveTypeError("Wrong type of drive, cannot use replication drives for storage.")
+                self.total_replication_used += drive.total_used_bytes
+                self.total_replication_bytes += drive.total_bytes
+                self.total_replication_free += drive.available_bytes
+                self.replication_drive_count += 1
+            else:
+                self.total_used_bytes += drive.total_used_bytes
+                self.total_bytes += drive.total_bytes
+                self.total_free_bytes += drive.available_bytes
+                self.storage_drive_count += 1
+
+            # Capacity measures the entire array's total capacity
+            self.capacity_used += drive.total_used_bytes
+            self.capacity += drive.available_bytes
+
+        # Check if the array has less than 25gb free.
+        self.low_storage = self.total_free_bytes <= DRIVE_RESERVE_BYTES
+        
         self.drives = drives
         self.accepting_drives = None
 
@@ -653,7 +716,7 @@ class array:
                 chunk_size = math.ceil(len(file) / len(accepting_drives))
                 available = [
                     drive for drive in accepting_drives
-                    if drive.free - DRIVE_RESERVE_BYTES >= chunk_size
+                    if drive.available_bytes >= chunk_size
                 ]
 
                 if len(available) == len(accepting_drives):
@@ -708,7 +771,7 @@ class array:
             chunk_size = math.ceil(size / len(accepting_drives))
             available = [
                 target_drive for target_drive in accepting_drives
-                if target_drive.free - DRIVE_RESERVE_BYTES >= chunk_size
+                if target_drive.available_bytes >= chunk_size
             ]
 
             if len(available) == len(accepting_drives):

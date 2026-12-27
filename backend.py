@@ -9,6 +9,7 @@ if not os.path.exists("settings.json"):
         f.write("{}")
 
 # Save where the root directory is
+os.makedirs("logs", exist_ok=True)
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 settings = helpers.ensure_json_values()
 
@@ -31,9 +32,9 @@ import asyncio
 import uvicorn
 import sys
 
+integrity.check_files()
 manage.initialize()
 manage.modernize()
-integrity.check_files()
 
 if "--setup-db" in sys.argv:
     username = input("DB Username >>> ")
@@ -155,6 +156,16 @@ config = uvicorn.Config(
     reload=False,
 )
 server = uvicorn.Server(config)
+
+# Include the webui if the args say to
+if "--webui" in sys.argv:
+    import frontend
+    webui_thread = threading.Thread(
+        target=lambda: asyncio.run(frontend.run_website()),
+        name="Netdrive webui",
+        daemon=True
+    )
+    webui_thread.start()
 
 try:
     print("Netdrive is running; do note that netdrive is not a RAID array. There is no data protection.")

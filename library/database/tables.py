@@ -78,6 +78,9 @@ class machine_record(Base):
 
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     host: Mapped[str] = mapped_column(Text)
+    # Marks if a machine only hosts a website, and does not have a backend to send calls to.
+    # TODO: have routes respect this flag.
+    no_backend: Mapped[bool] = mapped_column(Boolean, default=False)
 
 class account(Base):
     __tablename__ = "accounts"

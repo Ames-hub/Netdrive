@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
     <head>
-        <title>Netdrive Login</title>
+        <title>Netdrive Dash</title>
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="stylesheet" href="/static/dashboard/dash.css">
     </head>
@@ -12,12 +12,147 @@
         </noscript>
         {% include "navbar.html" %}
         <div id="container">
-            <div id="drives">
+            <div id="dashboard">
+                <div id="warnings">
+                    {% if parity_warning %}
+                    <div class="warning-box">
+                        {% include "svgs/warning.svg" %}
+                        <div class="warning-text">
+                            <h1>Attention Required: Data parity</h1>
+                            <p>There's an issue detected with your data parity setup, your data is at risk. Please investigate now.</p>
+                        </div>
+                    </div>
+                    {% endif %}
+                    {% if replication_warning %}
+                    <div class="warning-box">
+                        {% include "svgs/warning.svg" %}
+                        <div class="warning-text">
+                            <h1>Attention Required: Data Backups</h1>
+                            <p>There's an issue detected with your data replication/backups setup, your data is at risk. Please investigate now.</p>
+                        </div>
+                    </div>
+                    {% endif %}
+                    {% if net_machines.offline != 0 %}
+                    <div class="warning-box">
+                        {% include "svgs/warning.svg" %}
+                        <div class="warning-text">
+                            <h1>Attention Required: Machines unreachable</h1>
+                            <p>For some reason, whether it be a crashed machine or a firewall issue, one or more devices cannot reach another machine.</p>
+                        </div>
+                    </div>
+                    {% endif %}
+                    {% if low_storage_warning %}
+                    <div class="notice-box">
+                        {% include "svgs/information.svg" %}
+                        <div class="notice-text">
+                            <h1>Low Storage</h1>
+                            <p>You're running out of storage, consider adding additional drives to the netdrive cluster.</p>
+                        </div>
+                    </div>
+                    {% endif %}
+                </div>
+                <div id="graphs">
+                    <div id="storage-meter">
+                        <div id="storage-chart">
+                            <canvas id="storage-chart-canvas"></canvas>
+                        </div>
+
+                        <div id="storage-legend">
+                            <div class="storage-legend-item">
+                                <span class="legend-color user-storage"></span>
+                                <span>File storage</span>
+                                <span id="storage-files">0 GB</span>
+                            </div>
+                            <div class="storage-legend-item">
+                                <span class="legend-color parity-storage"></span>
+                                <span>Parity</span>
+                                <span id="storage-parity">0 GB</span>
+                            </div>
+                            <div class="storage-legend-item">
+                                <span class="legend-color replication-storage"></span>
+                                <span>Replication</span>
+                                <span id="storage-replication">0 GB</span>
+                            </div>
+                            <div class="storage-legend-item">
+                                <span class="legend-color free-storage"></span>
+                                <span>Free space</span>
+                                <span id="storage-free">0 GB</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="drives-meter">
+                        <div id="drives-chart">
+                            <canvas id="drives-chart-canvas"></canvas>
+                        </div>
+
+                        <div id="drives-legend">
+                            <div class="storage-legend-item">
+                                <span class="legend-color free-storage"></span>
+                                <span>Storage Drives</span>
+                                <span id="drives-storage-count">0</span>
+                            </div>
+
+                            <div class="storage-legend-item">
+                                <span class="legend-color parity-storage"></span>
+                                <span>Parity Drives</span>
+                                <span id="drives-parity-count">0</span>
+                            </div>
+
+                            <div class="storage-legend-item">
+                                <span class="legend-color replication-storage"></span>
+                                <span>Replication Drives</span>
+                                <span id="drives-replication-count">0</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="machine-meter">
+                        <div id="machine-chart">
+                            <canvas id="machine-chart-canvas"></canvas>
+                        </div>
+
+                        <div id="machine-legend">
+                            <div class="storage-legend-item">
+                                <span class="legend-color online-machines"></span>
+                                <span>Online Machines</span>
+                                <span id="machine-online-count">0</span>
+                            </div>
+
+                            <div class="storage-legend-item">
+                                <span class="legend-color offline-machines"></span>
+                                <span>Offline Machines</span>
+                                <span id="machine-offline-count">0</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div id="drives_list">
                 {% for drive in drives %}
-                <a href="/drives/{{ drive.uuid }}">Drive '{{ drive.label }}'</a>
+                <div class="drive" data-link="/drives/{{ drive.uuid }}">
+                    <p>Drive '{{ drive.label }}'</p>
+                    <div class="drive-icons">
+                        <div class="drive-indicator">
+                            {% if drive.issues|length != 0 %}
+                                {% include "svgs/warning.svg" %}
+                            {% endif %}
+                        </div>
+                        {% include "svgs/drive.svg" %}
+                        <span class="drive-arrow">→</span>
+                    </div>
+                </div>
                 {% endfor %}
             </div>
         </div>
-    </body>
+    <script id="storage-data" type="application/json">
+        {{ storage_usage | tojson }}
+    </script>
+    <script id="drive-data" type="application/json">
+        {{ drive_types | tojson }}
+    </script>
+    <script id="machine-data" type="application/json">
+        {{ net_machines | tojson }}
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script src="/static/dashboard/dash.js"></script>
+    </body>
 </html>

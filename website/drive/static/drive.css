@@ -1,0 +1,52 @@
+#drives_list {
+    display: flex;
+    float: right;
+    border-top: 1px solid var(--nav-secondary);
+    background-color: var(--nav-primary);
+    position: relative;
+    height: 100%;
+    width: 300px;
+    flex-direction: column;
+}
+
+.drive {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--nav-secondary);
+    height: 60px;
+    font-size: 1.2rem;
+    padding: 0 8px;
+    box-sizing: border-box;
+    color: white;
+    font-family: Inter;
+
+    cursor: pointer;
+    transition: background-color 0.2s ease;
+}
+
+.drive:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.drive:active {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.drive-icons {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.drive-icons svg,
+.drive-indicator {
+    width: 35px;
+    height: 35px;
+    flex-shrink: 0;
+}
+
+.drive-indicator {
+    /* Moved slightly down because it feels uneven without this */
+    margin-top: 5px;
+} 
