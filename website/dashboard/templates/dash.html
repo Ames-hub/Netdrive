@@ -138,7 +138,7 @@
             <div id="drives_list">
                 {% if not no_drives_added %}
                 {% for drive in drives %}
-                <div class="drive" data-link="/drives/{{ drive.uuid }}">
+                <div class="drive" data-link="/drives/v/{{ drive.uuid }}">
                     <p>Drive '{{ drive.label }}'</p>
                     <div class="drive-icons">
                         <div class="drive-indicator">
@@ -152,7 +152,11 @@
                 </div>
                 {% endfor %}
                 {% else %}
-                <!-- TODO: Add section here saying no drives exist. -->
+                <div id="no-drive">
+                    {% include "svgs/search.svg" %}
+                    <p>No drives have been added yet</p>
+                    <a href="/drives/create">Create one?</a>
+                </div>
                 {% endif %}
             </div>
         </div>

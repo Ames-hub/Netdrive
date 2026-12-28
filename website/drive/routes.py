@@ -20,7 +20,7 @@ env = Environment(
 )
 templates = Jinja2Templates(env=env)
 
-@router.get("/drives/{drive_id}")
+@router.get("/drives/v/{drive_id}")
 async def show_page(request: Request, drive_id:str):
     all_drives = drives.get_drives(
         allow_parity_drives=True,
@@ -43,4 +43,11 @@ async def show_page(request: Request, drive_id:str):
             "folder_path": drive.path,  # Where it can be found on a machine
             "machine_id": drive.machine.identifier,  # what machine the drive is on
         }
+    )
+
+@router.get("/drives/create")
+async def show_page(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "create.html",
     )

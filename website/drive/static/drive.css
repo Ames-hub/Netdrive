@@ -1,12 +1,16 @@
 #drives_list {
+    position: fixed;
+    top: 7dvh;
+    right: 0px;
     display: flex;
-    float: right;
     border-top: 1px solid var(--nav-secondary);
     background-color: var(--nav-primary);
-    position: relative;
-    height: 100%;
+    height: 100vh;
     width: 300px;
     flex-direction: column;
+    overflow-y: auto;
+    box-sizing: border-box;
+    align-self: flex-start;
 }
 
 .drive {
@@ -20,7 +24,6 @@
     box-sizing: border-box;
     color: white;
     font-family: Inter;
-
     cursor: pointer;
     transition: background-color 0.2s ease;
 }
@@ -47,6 +50,157 @@
 }
 
 .drive-indicator {
-    /* Moved slightly down because it feels uneven without this */
     margin-top: 5px;
-} 
+}
+
+#drive-dash {
+    float: left;
+    width: calc(100% - 300px);
+    box-sizing: border-box;
+    padding: 25px;
+    color: white;
+    font-family: Inter;
+}
+
+#header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    border-bottom: 2px solid var(--nav-secondary);
+    padding-bottom: 18px;
+    margin-bottom: 25px;
+}
+
+#header h1 {
+    margin: 0 0 6px;
+    font-size: 2rem;
+}
+
+.muted {
+    color: #888;
+    font-size: 0.75rem;
+    letter-spacing: 1px;
+}
+
+.status {
+    border: 1px solid #388c58;
+    color: #55c77c;
+    padding: 7px 12px;
+    font-size: 0.8rem;
+    font-weight: bold;
+}
+
+.warning-box {
+    border: 1px solid #b77b32;
+    background: rgba(183, 123, 50, 0.08);
+    padding: 15px;
+    margin-bottom: 25px;
+    color: #e8b66f;
+}
+
+.warning-box p {
+    margin-bottom: 0;
+}
+
+.drive-section {
+    margin-bottom: 30px;
+}
+
+.drive-section h2 {
+    font-size: 1.1rem;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    border-bottom: 1px solid var(--nav-secondary);
+    padding-bottom: 10px;
+    margin-bottom: 18px;
+}
+
+.storage-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 15px;
+}
+
+.stat {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.stat span,
+.info-list span {
+    color: #888;
+    font-size: 0.85rem;
+}
+
+.stat strong {
+    font-size: 1.5rem;
+}
+
+.storage-bar {
+    width: 100%;
+    height: 12px;
+    background: #303030;
+    margin-top: 20px;
+}
+
+.storage-used {
+    width: var(--storage-used, 0%);
+    height: 100%;
+    background: #d0d0d0;
+}
+
+.info-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.info-list div {
+    display: flex;
+    justify-content: space-between;
+    gap: 15px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--nav-secondary);
+}
+
+.info-list strong {
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+.drive-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.drive-controls button {
+    background: var(--nav-primary);
+    border: 1px solid var(--nav-secondary);
+    color: white;
+    padding: 15px;
+    font-family: Inter;
+    font-size: 0.95rem;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.2s ease;
+}
+
+.drive-controls button:hover {
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.drive-controls button:active {
+    background: rgba(255, 255, 255, 0.16);
+}
+
+.drive-controls button.danger {
+    border: 2px solid;
+    border-color: #b73838;
+    color: #ffffff;
+}
+
+.drive-controls button.danger:hover {
+    background: rgba(180, 50, 50, 0.12);
+}

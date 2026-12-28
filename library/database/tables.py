@@ -78,6 +78,7 @@ class machine_record(Base):
 
     identifier: Mapped[str] = mapped_column(Text, primary_key=True)
     host: Mapped[str] = mapped_column(Text)
+    label: Mapped[str] = mapped_column(Text, unique=True)  # A unique human-identifiable label for each machine
     # Marks if a machine only hosts a website, and does not have a backend to send calls to.
     # TODO: have routes respect this flag.
     no_backend: Mapped[bool] = mapped_column(Boolean, default=False)

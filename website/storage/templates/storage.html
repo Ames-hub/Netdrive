@@ -1,0 +1,114 @@
+
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <title>Storage | Netdrive</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="stylesheet" href="/static/storage/storage.css">
+    </head>
+    <body>
+        <noscript>
+            <h2>JavaScript is disabled!</h2>
+            <p>Please enable JavaScript to use this site.</p>
+        </noscript>
+
+        {% include "navbar.html" %}
+
+        <div id="container">
+            <div id="storage-page">
+                    <div id="machine-list">
+                        <button
+                            type="button"
+                            class="machine-card active"
+                            data-machine-id="all"
+                        >
+                            <span class="machine-name">All Machines</span>
+                            <span class="machine-host">View entire cluster</span>
+                        </button>
+
+                        {% for machine in machines %}
+                        <button
+                            type="button"
+                            class="machine-card"
+                            data-machine-id="{{ machine.identifier }}"
+                        >
+                            <span class="machine-name">{{ machine.label }}</span>
+                            <span class="machine-host">{{ machine.host }}</span>
+                            <span class="machine-id">{{ machine.identifier }}</span>
+                        </button>
+                        {% endfor %}
+                    </div>
+                </section>
+
+                <section id="drives-section">
+                    <div class="section-header">
+                        <div>
+                            <h1>Storage Drives</h1>
+                            <p>All drives registered within your cluster.</p>
+                        </div>
+                        <a href="/drives/create" id="create-drive">
+                            <span>+</span>
+                            Create New Drive
+                        </a>
+                    </div>
+
+                    <div id="drive-list">
+                        {% if drives|length != 0 %}
+                            {% for drive in drives %}
+                            <a class="storage-drive" href="/drives/v/{{ drive.uuid }}" data-machine-id="{{ drive.machine.identifier }}">
+                                <div class="drive-main">
+                                    <div class="drive-icon">
+                                        {% include "svgs/drive.svg" %}
+                                    </div>
+
+                                    <div class="drive-information">
+                                        <h2>{{ drive.label }}</h2>
+
+                                        <span class="drive-machine">
+                                            {{ drive.machine.identifier }}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <div class="drive-details">
+                                    <span class="drive-type">
+                                        {% if drive.data.parity and not drive.data.replication %}
+                                            Parity Drive
+                                        {% elif drive.data.replication and not drive.data.parity %}
+                                            Replication Drive
+                                        {% else %}
+                                            Storage Drive
+                                        {% endif %}
+                                    </span>
+
+                                    {% if drive.issues|length != 0 %}
+                                    <span class="drive-status issues">
+                                        <span class="status-dot"></span>
+                                        {{ drive.issues|length }} Issues
+                                    </span>
+                                    {% else %}
+                                    <span class="drive-status online">
+                                        <span class="status-dot"></span>
+                                        Online
+                                    </span>
+                                    {% endif %}
+
+                                    <span class="drive-arrow">→</span>
+                                </div>
+                            </a>
+                            {% endfor %}
+                        {% else %}
+                            <div class="empty-state">
+                                {% include "svgs/search.svg" %}
+                                <h2>No Drives Found</h2>
+                                <p>No drives have been configured for this cluster yet.</p>
+                                <a href="/drives/create">Add a drive</a>
+                            </div>
+                        {% endif %}
+                    </div>
+                </section>
+            </div>
+        </div>
+        <script src="/static/storage/storage.js"></script>
+    </body>
+</html>

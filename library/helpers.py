@@ -1,4 +1,4 @@
-import subprocess
+import secrets
 import socket
 import uuid
 import json
@@ -61,7 +61,8 @@ def register_machine(host: str) -> bool:
         if record:
             record.host = host  # Already registered, so just update the address.
         else:
-            session.add(tables.machine_record(identifier=machine_id, host=host))
+            label = str(secrets.token_hex(4))  # A randomly generated label to be changed by the user.
+            session.add(tables.machine_record(identifier=machine_id, host=host, label=label))
         session.commit()
     return True
 

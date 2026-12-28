@@ -9,9 +9,11 @@ body {
 }
 
 #navbar {
+    position: fixed;
+    z-index: 10;
     background-color: var(--nav-primary);
     height: 7dvh;
-    width: calc(100dvw - 2px);
+    width: calc(100dvw);
 
     display: flex;
     align-items: center;
@@ -54,8 +56,10 @@ body {
 }
 
 #container {
+    position: relative;
+    top: 7dvh;  /* Same height as navbar */
     height: calc(93dvh - 4px);
-    width: calc(100dvw - 2px);
+    width: 100dvw;
 }
 
 #navbar h1 {

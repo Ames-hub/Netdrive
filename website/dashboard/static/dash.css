@@ -248,3 +248,27 @@
         grid-template-columns: minmax(0, 1fr);
     }
 }
+
+#no-drive {
+    margin-top: 60px;
+    display: flex;
+    justify-content: center;
+    flex-direction: column;
+    font-family: Inter;
+}
+
+#no-drive p {
+    color: white;
+    text-align: center;
+}
+
+#no-drive svg {
+    margin: auto;
+    width: 75px;
+    height: 75px;
+}
+
+#no-drive a {
+    margin: auto;
+    color: white;
+}

@@ -1,7 +1,8 @@
+
 <!DOCTYPE html>
 <html lang="en">
     <head>
-        <title>Netdrive Dash</title>
+        <title>Drive {{ label }} | Netdrive</title>
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="stylesheet" href="/static/drive/drive.css">
     </head>
@@ -10,11 +11,13 @@
             <h2>JavaScript is disabled!</h2>
             <p>Please enable JavaScript to use this site.</p>
         </noscript>
+
         {% include "navbar.html" %}
+
         <div id="container">
             <div id="drives_list">
                 {% for drive in drives %}
-                <div class="drive" data-link="/drives/{{ drive.uuid }}">
+                <div class="drive" data-link="/drives/v/{{ drive.uuid }}">
                     <p>Drive '{{ drive.label }}'</p>
                     <div class="drive-icons">
                         <div class="drive-indicator">
@@ -28,7 +31,121 @@
                 </div>
                 {% endfor %}
             </div>
+
+            <div id="drive-dash">
+                <div id="header">
+                    <div>
+                        <h1>Drive '{{ label }}'</h1>
+                        <span class="muted">DRIVE INFORMATION</span>
+                    </div>
+
+                    <span class="status">
+                        {% if issues|length == 0 %}
+                            ONLINE
+                        {% else %}
+                            ISSUES DETECTED
+                        {% endif %}
+                    </span>
+                </div>
+
+                {% if issues|length != 0 %}
+                <div class="warning-box">
+                    <strong>Drive warnings</strong>
+                    {% for issue in issues %}
+                        <p>{{ issue }}</p>
+                    {% endfor %}
+                </div>
+                {% endif %}
+
+                <section class="drive-section">
+                    <h2>Storage</h2>
+
+                    <div class="storage-stats">
+                        <div class="stat">
+                            <span>Total capacity</span>
+                            <strong>{{ "%.2f"|format((used_bytes + available_bytes) / 1000000000) }} GB</strong>
+                        </div>
+
+                        <div class="stat">
+                            <span>Used space</span>
+                            <strong>{{ "%.2f"|format(used_bytes / 1000000000) }} GB</strong>
+                        </div>
+
+                        <div class="stat">
+                            <span>Available space</span>
+                            <strong>{{ "%.2f"|format(available_bytes / 1000000000) }} GB</strong>
+                        </div>
+
+                        <div class="stat">
+                            <span>Utilisation</span>
+                            <strong>
+                                {% if used_bytes + available_bytes > 0 %}
+                                    {{ "%.1f"|format(used_bytes / (used_bytes + available_bytes) * 100) }}%
+                                {% else %}
+                                    0%
+                                {% endif %}
+                            </strong>
+                        </div>
+                    </div>
+
+                    <div class="storage-bar">
+                        <div class="storage-used"
+                            style="--storage-used: {{ (used_bytes / (used_bytes + available_bytes) * 100) if used_bytes + available_bytes > 0 else 0 }}%">
+                        </div>
+                    </div>
+                </section>
+
+                <section class="drive-section">
+                    <h2>Configuration</h2>
+
+                    <div class="info-list">
+                        <div>
+                            <span>Drive UUID</span>
+                            <strong>{{ drive_id }}</strong>
+                        </div>
+                        <div>
+                            <span>Machine</span>
+                            <strong>{{ machine_id }}</strong>
+                        </div>
+                        <div>
+                            <span>Mount path</span>
+                            <strong>{{ folder_path }}</strong>
+                        </div>
+                        <div>
+                            <span>Drive Type</span>
+                            {% if for_parity and not for_replication %}
+                            <strong>Parity Drive</strong>
+                            {% elif for_replication and not for_parity %}
+                            <strong>Replication Drive</strong>
+                            {% else %}
+                            <strong>Storage Drive</strong>
+                            {% endif %}
+                        </div>
+                    </div>
+                </section>
+
+                <section class="drive-section">
+                    <div class="drive-controls">
+                        <button type="button" disabled title="Work in progress feature">
+                            ↻ Change Type
+                        </button>
+
+                        <button type="button" disabled title="Work in progress feature">
+                            ◉ Run health check
+                        </button>
+
+                        <button type="button">
+                            % Set Usage Limit
+                        </button>
+
+                        <button type="button" class="danger">
+                            ⛓ Eject Drive
+                        </button>
+                    </div>
+                </section>
+            </div>
         </div>
-    <script src="/static/drive/drive.js"></script>
+
+        <script src="/static/drive/drive.js"></script>
     </body>
 </html>
