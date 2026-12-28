@@ -59,6 +59,7 @@ async def show_page(request: Request):
             "parity_warning": parity_warning,
             "replication_warning": False,  #  Replication is not implemented yet. Its always ok.
             "low_storage_warning": array.low_storage,
+            "no_drives_added": len(all_drives) == 0,
             "storage_usage": {
                 "capacity": array.capacity,  # total free bytes across entire array
                 "free": array.capacity - array.capacity_used,

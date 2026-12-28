@@ -41,12 +41,21 @@
                         </div>
                     </div>
                     {% endif %}
-                    {% if low_storage_warning %}
+                    {% if low_storage_warning and not no_drives_added %}
                     <div class="notice-box">
                         {% include "svgs/information.svg" %}
                         <div class="notice-text">
                             <h1>Low Storage</h1>
                             <p>You're running out of storage, consider adding additional drives to the netdrive cluster.</p>
+                        </div>
+                    </div>
+                    {% endif %}
+                    {% if no_drives_added %}
+                    <div class="notice-box">
+                        {% include "svgs/information.svg" %}
+                        <div class="notice-text">
+                            <h1>No Drives</h1>
+                            <p>No drives have been configured for netdrive yet, visit the storage tab to begin setup!</p>
                         </div>
                     </div>
                     {% endif %}
@@ -127,6 +136,7 @@
                 </div>
             </div>
             <div id="drives_list">
+                {% if not no_drives_added %}
                 {% for drive in drives %}
                 <div class="drive" data-link="/drives/{{ drive.uuid }}">
                     <p>Drive '{{ drive.label }}'</p>
@@ -141,6 +151,9 @@
                     </div>
                 </div>
                 {% endfor %}
+                {% else %}
+                <!-- TODO: Add section here saying no drives exist. -->
+                {% endif %}
             </div>
         </div>
     <script id="storage-data" type="application/json">
