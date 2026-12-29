@@ -1,0 +1,58 @@
+#create-dash {
+    max-width: 800px;
+    margin: 0 auto;
+    padding: 25px;
+    box-sizing: border-box;
+    color: white;
+    font-family: Inter;
+}
+
+.field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 18px;
+}
+
+.field span {
+    color: #888;
+    font-size: 0.85rem;
+}
+
+.field input,
+.field select {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 12px;
+    background: var(--nav-primary);
+    border: 1px solid var(--nav-secondary);
+    border-radius: 0;
+    color: white;
+    font-family: Inter;
+    font-size: 0.95rem;
+}
+
+.field input:focus-visible,
+.field select:focus-visible,
+.drive-controls a:focus-visible,
+.drive-controls button:focus-visible {
+    outline: 2px solid #d0d0d0;
+    outline-offset: 1px;
+}
+
+.drive-controls a {
+    border: 1px solid var(--nav-secondary);
+    padding: 15px;
+    color: white;
+    font-size: 0.95rem;
+    text-decoration: none;
+}
+
+.drive-controls a:hover {
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.drive-controls button:disabled {
+    opacity: 0.5;
+    cursor: wait;
+}

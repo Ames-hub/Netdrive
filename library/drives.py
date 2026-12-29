@@ -1,12 +1,14 @@
 from library.database.manage import get_session
 from library.database import tables
 from library import storage
+import secrets
 import uuid
 
 GIGABYTE_BYTES = 1000000000
 
-def save_drive(drive_path: str, machine_id: str, for_replication:bool=False, for_parity:bool=False, max_usage:int=100) -> str:
+def save_drive(drive_path: str, machine_id: str, label: str=None, for_replication:bool=False, for_parity:bool=False, max_usage:int=100) -> str:
     """Registers a drive in the database and returns its uuid."""
+    # TODO: Make this check the machine where the drive is supposed to exist to ensure the drive directory DOES exist.
     with get_session() as session:
         existing = (
             session.query(tables.drive_record)
@@ -19,6 +21,8 @@ def save_drive(drive_path: str, machine_id: str, for_replication:bool=False, for
         if for_parity and for_replication:
             raise AttributeError("Cannot be both a replication and parity drive!")
 
+        if label is None:
+            label = str(secrets.token_hex(3))
         drive_id = str(uuid.uuid4())
         session.add(
             tables.drive_record(
@@ -28,6 +32,7 @@ def save_drive(drive_path: str, machine_id: str, for_replication:bool=False, for
                 replication=for_replication,
                 parity=for_parity,
                 max_usage=max_usage,
+                label=label,
             )
         )
         session.commit()

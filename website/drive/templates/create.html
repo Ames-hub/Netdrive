@@ -1,10 +1,10 @@
-
 <!DOCTYPE html>
 <html lang="en">
     <head>
-        <title>Drive {{ label }} | Netdrive</title>
+        <title>Create Drive | Netdrive</title>
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="stylesheet" href="/static/drive/drive.css">
+        <link rel="stylesheet" href="/static/drive/create.css">
     </head>
     <body>
         <noscript>
@@ -15,6 +15,67 @@
         {% include "navbar.html" %}
 
         <div id="container">
+            <main id="create-dash">
+                <div id="header">
+                    <div>
+                        <h1>Create Drive</h1>
+                        <span class="muted">NEW DRIVE CONFIGURATION</span>
+                    </div>
+                </div>
+
+                <div id="form-message" class="warning-box" role="alert" hidden></div>
+
+                <form id="create-form">
+                    <section class="drive-section">
+                        <h2>Location</h2>
+
+                        <label class="field">
+                            <span>Label</span>
+                            <input type="text" name="label" required autocomplete="off">
+                        </label>
+
+                        <label class="field">
+                            <span>Machine</span>
+                            <select name="machine_id" required>
+                                <option value="" disabled selected>Select a machine</option>
+                                {% for machine in machines %}
+                                <option value="{{ machine.identifier }}">{{ machine.label }} ({{ machine.host }})</option>
+                                {% endfor %}
+                            </select>
+                        </label>
+
+                        <label class="field">
+                            <span>Folder path</span>
+                            <input type="text" name="folder_path" required autocomplete="off" spellcheck="false">
+                        </label>
+                    </section>
+
+                    <section class="drive-section">
+                        <h2>Configuration</h2>
+
+                        <label class="field">
+                            <span>Drive type</span>
+                            <select name="drive_type">
+                                <option value="storage">Storage Drive</option>
+                                <option value="replication">Replication Drive</option>
+                                <option value="parity">Parity Drive</option>
+                            </select>
+                        </label>
+
+                        <label class="field">
+                            <span>Usage limit (% of the whole disk)</span>
+                            <input type="number" name="max_usage" min="1" max="100" step="1" required>
+                        </label>
+                    </section>
+
+                    <div class="drive-controls">
+                        <a href="/storage">Cancel</a>
+                        <button type="submit">+ Create Drive</button>
+                    </div>
+                </form>
+            </main>
         </div>
+
+        <script src="/static/drive/create.js"></script>
     </body>
 </html>

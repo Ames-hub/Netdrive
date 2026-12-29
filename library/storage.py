@@ -46,6 +46,9 @@ class errors:
     class DriveTypeError(Exception):
         def __init__(self, msg:str):
             super().__init__(msg)
+    class DriveNotFound(Exception):
+        def __init__(self, *args):
+            super().__init__(*args)
 
 class drive:
     def __init__(self, drive_uuid: str):
@@ -60,13 +63,43 @@ class drive:
             if not success:
                 logging.warning(f"Failed to auto-create a drive label for drive {drive_uuid}.")
 
+        self.issues = []
         self.path = self.data.directory
         self.machine = machine(self.data.machine_id)
+
+        # Ensure that the drive path exists.
+        self.path_exists = self.check_directory_exists()
+
         self.online = False
         self.unwritten_bytes = 0
         self.determine_open_space()
-        # TODO: Make it figure out what issues the drive might have
-        self.issues = []
+        
+        if self.available_bytes <= DRIVE_RESERVE_BYTES:
+            self.issues.append("Drive out of space")
+
+    def check_directory_exists(self):
+        if self.machine.identifier == local_machine_id:
+            directory_exists = os.path.exists(self.data.directory)
+            self.path_exists = directory_exists
+            return directory_exists
+        else:
+            try:
+                response = requests.post(
+                    f"{self.machine.host}/directory-exists",
+                    timeout=2,
+                    json={"path": self.data.directory}
+                )
+                if response.content != "exists" and response.status_code != 200:
+                    # TODO: Make this have the directory auto-create (if the user configured it to do so and the drive directory should exist)
+                    self.issues.append("Drive's directory does not exist.")
+                    self.path_exists = False
+                    return False
+            except requests.RequestException:
+                self.issues.append("Cannot determine if the directory path exists")
+                logging.warning(f"Error determining if drive directory exists")
+                self.path_exists = False
+                return False
+            return True
 
     def set_label(self, label:str) -> bool:
         with get_session() as session:
@@ -102,6 +135,12 @@ class drive:
         self.total_used_bytes = 0  # Size of the files in this drive's folder
         self.available_bytes = 0  # Share not yet used
         self.unwritten_bytes = 0  # What can actually be written right now
+
+        if not self.path_exists:
+            # Can't let the function run beyond here if the path doesn't exist, or the function crashes.
+            self.total_allowed_bytes = 0
+            self.low_storage = True
+            return 
 
         if self.machine.identifier == local_machine_id:
             try:
@@ -145,6 +184,7 @@ class drive:
                 self.unwritten_bytes = free
                 self.online = True
             except (requests.RequestException, ValueError, KeyError):
+                self.issues.append("Unable to determine open space in the drive.")
                 logging.warning(f"Error determining open space for drive {self.uuid}, disabling drive")
 
         self.total_allowed_bytes = self.total_bytes

@@ -21,7 +21,7 @@ logging.basicConfig(
     style="{",
 )
 
-from library import filesystem, parity, integrity
+from library import parity, integrity, ftp
 from library.database import manage
 from datetime import datetime
 from fastapi import FastAPI
@@ -130,7 +130,7 @@ fastapp.include_router(other_router)
 
 # Start the FTP server in a separate thread.
 ftp_thread = threading.Thread(
-    target=filesystem.start_server,
+    target=ftp.start_server,
     name="Netdrive FTP",
     daemon=True
 )

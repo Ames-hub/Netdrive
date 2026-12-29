@@ -1,7 +1,10 @@
 from jinja2 import ChoiceLoader, FileSystemLoader, Environment
-from library import drives, storage, parity, machines
 from fastapi.templating import Jinja2Templates
+from library import drives, storage, machines
+from fastapi.exceptions import HTTPException
+from fastapi.responses import HTMLResponse
 from fastapi import APIRouter, Request
+from pydantic import BaseModel
 import cachetools
 import os
 
@@ -47,7 +50,38 @@ async def show_page(request: Request, drive_id:str):
 
 @router.get("/drives/create")
 async def show_page(request: Request):
+    machines_list = machines.get_machines()
     return templates.TemplateResponse(
         request,
         "create.html",
+        {
+            "machines": machines_list
+        }
     )
+
+class drive_make_data(BaseModel):
+    folder_path: str
+    for_parity: bool
+    for_replication: bool
+    label: str
+    machine_id: str
+    max_usage: int
+
+@router.put("/drives/create")
+async def show_page(request: Request, data: drive_make_data):
+    if data.for_parity and data.for_replication:
+        raise HTTPException(400, "Cannot have a drive be for both parity and replication.")
+
+    success = drives.save_drive(
+        drive_path=data.folder_path,
+        machine_id=data.machine_id,
+        for_replication=data.for_replication,
+        for_parity=data.for_parity,
+        max_usage=data.max_usage,
+        label=data.label
+    )
+
+    if success:
+        return HTMLResponse("Drive created successfully", 200)
+    else:
+        return HTMLResponse("Drive was not created", 500)
