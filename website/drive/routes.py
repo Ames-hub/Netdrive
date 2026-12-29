@@ -48,8 +48,24 @@ async def show_page(request: Request, drive_id:str):
         }
     )
 
+@router.delete("/drive/eject/{drive_id}")
+async def eject_drive(request: Request, drive_id:str):
+    drive = storage.drive(drive_id)
+    try:
+        evac_success = await drive.evacuate()
+    except storage.errors.NoAvailableDrives:
+        raise HTTPException(400, "There's nowhere for us to evacuate the stored data.")
+
+    if not evac_success:
+        raise HTTPException(500, "Evacuation error, data may have been damaged!")
+    del_success = drive.destroy()
+    if not del_success:
+        raise HTTPException(500, "Data evacuated, but failed to delete drive!")
+
+    return HTMLResponse("Drive ejected", status_code=200)
+
 @router.get("/drives/create")
-async def show_page(request: Request):
+async def show_make_page(request: Request):
     machines_list = machines.get_machines()
     return templates.TemplateResponse(
         request,

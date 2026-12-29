@@ -1,7 +1,7 @@
 from sqlalchemy.exc import OperationalError, IntegrityError
 from library.database.manage import get_session
 from library.database import tables
-from library import helpers
+from library import helpers, drives
 import threading
 import requests
 import secrets
@@ -49,11 +49,17 @@ class errors:
     class DriveNotFound(Exception):
         def __init__(self, *args):
             super().__init__(*args)
+    class NoAvailableDrives(Exception):
+        def __init__(self, *args):
+            super().__init__(*args)
 
 class drive:
     def __init__(self, drive_uuid: str):
         self.uuid = drive_uuid
         self.data = helpers.get_drive_data(drive_uuid)
+
+        if not self.data:
+            raise errors.DriveNotFound()
 
         if self.data.label:
             self.label = self.data.label
@@ -76,6 +82,62 @@ class drive:
         
         if self.available_bytes <= DRIVE_RESERVE_BYTES:
             self.issues.append("Drive out of space")
+
+    def destroy(self):
+        """
+        Delete the record of the drive so the drive does not exist anymore, be sure to evacuate drive before running this func.
+        """
+        success = drives.delete_drive(self.uuid)
+        return success
+
+    async def evacuate(self):
+        """
+        Take all the files in this drive and move them elsewhere.
+        Its a big task, always run in another thread.
+        """
+        if local_machine_id == self.machine.identifier:
+            with get_session() as session:
+                file_records = (
+                    session.query(tables.part_record)
+                    .filter(tables.part_record.location == self.uuid)
+                    .all()
+                )
+
+            all_drives = drives.get_drives(exclude=[self.uuid])
+            if not all_drives:
+                raise errors.NoAvailableDrives()
+
+            target_drive = None
+            index = 0
+
+            for file in file_records:
+                # Pick each available drive in sequence
+                if index > len(all_drives):
+                    index = 0
+                target_drive = all_drives[index]
+                index += 1
+                while target_drive.low_storage:
+                    if index > len(all_drives):
+                        index = 0
+                    target_drive = all_drives[index]
+                    index += 1
+                
+                file_part = self.read(file_id=file.file_id, sequence_id=file.sequence_number)
+                # Delete it once its read into memory
+                self.delete(file_id=file.file_id, sequence_id=file.sequence_number)
+                # Writes it to another drive
+                target_drive.write(file_part, file.file_id, sequence_id=file.sequence_number)
+
+            return True
+        else:
+            response = requests.get(
+                f"{self.machine.host}/evacuate-drive/{self.uuid}",
+                timeout=3    
+            )
+            if response.status_code == 200:
+                return True
+            else:
+                return False
 
     def check_directory_exists(self):
         if self.machine.identifier == local_machine_id:
@@ -199,15 +261,19 @@ class drive:
             )
         return record
 
-    def delete(self, file_id: str):
+    def delete(self, file_id: str, sequence_id:int=None):
         if self.machine.identifier == local_machine_id:
             try:
                 # Deletes all different parts for the file
-                file_parts = os.listdir(self.path)
-                for file in file_parts:
-                    if file.startswith(file_id):
-                        file_path = os.path.join(self.path, file)
-                        os.remove(file_path)
+                if sequence_id is None:
+                    file_parts = os.listdir(self.path)
+                    for file in file_parts:
+                        if file.startswith(file_id):
+                            file_path = os.path.join(self.path, file)
+                            os.remove(file_path)
+                else:
+                    file_path = os.path.join(self.path, f"{file_id}-{sequence_id}")
+                    os.remove(file_path)
                 self.determine_open_space()
                 return True
             except FileNotFoundError:

@@ -39,7 +39,21 @@ def save_drive(drive_path: str, machine_id: str, label: str=None, for_replicatio
 
     return drive_id
 
-def get_drives(allow_parity_drives:bool=False, allow_replication_drives:bool=False) -> list[storage.drive]:
+def delete_drive(drive_id:str) -> bool:
+    with get_session() as session:
+        existing_drive = (
+            session.query(tables.drive_record)
+            .filter(tables.drive_record.identifier == drive_id)
+            .one_or_none()
+        )
+        if not existing_drive:
+            return False
+
+        session.delete(existing_drive)
+        session.commit()
+    return True
+    
+def get_drives(allow_parity_drives:bool=False, allow_replication_drives:bool=False, exclude:list[str]=[]) -> list[storage.drive]:
     with get_session() as session:
         records = session.query(tables.drive_record)
         
@@ -47,6 +61,9 @@ def get_drives(allow_parity_drives:bool=False, allow_replication_drives:bool=Fal
             records = records.filter(tables.drive_record.parity == False)
         if not allow_replication_drives:
             records = records.filter(tables.drive_record.replication == False)
+
+        for drive_id in exclude:
+            records = records.filter(tables.drive_record.identifier != drive_id)
 
         records = records.all()
 

@@ -62,7 +62,7 @@ if "--setup-db" in sys.argv:
 is_registered = helpers.check_registered()
 
 if not is_registered:
-    if not manage.db_login.get() and not settings['force_sqlite']:
+    if not manage.db_login.get() and not settings['force-sqlite']:
         print("Must have set up the database with `backend.py --setup-db` to begin registering this device")
         # TODO: Check if exit code correct
         sys.exit(1)

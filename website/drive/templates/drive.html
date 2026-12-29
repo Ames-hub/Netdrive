@@ -125,6 +125,7 @@
                 </section>
 
                 <section class="drive-section">
+                    All of these buttons are a work in progress, sorry!
                     <div class="drive-controls">
                         <button type="button" disabled title="Work in progress feature">
                             ↻ Change Type
@@ -138,14 +139,16 @@
                             % Set Usage Limit
                         </button>
 
-                        <button type="button" class="danger">
+                        <button type="button" class="danger" id="eject-drive">
                             ⛓ Eject Drive
                         </button>
                     </div>
                 </section>
             </div>
         </div>
-
+        <script>
+            const drive_id = "{{ drive_id }}"
+        </script>
         <script src="/static/drive/drive.js"></script>
     </body>
 </html>

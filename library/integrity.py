@@ -11,7 +11,15 @@ def check_files():
     with get_session() as session:
         records = session.query(part_record).all()
         for record in records:
-            drive = storage.drive(record.location)
+            try:
+                drive = storage.drive(record.location)
+            except storage.errors.DriveNotFound:
+                # The drive cannot be found, meaning it was dropped with no clean-up.
+                # Drop the record, queue repair, and continue.
+                parity.repair_queue.put(record.file_id)
+                session.delete(record)
+                session.commit()
+                continue
             data = drive.read(record.file_id, record.sequence_number)
             if not data:
                 current_sha256 = None
