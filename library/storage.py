@@ -19,7 +19,6 @@ config_dir = os.path.join(ROOT_DIR, "settings.json")
 local_machine_id = helpers.get_local_machine_id()
 IS_ROOT = os.geteuid() == 0
 
-# TODO: Benchmark write speeds at different block sizes.
 STREAM_BLOCK_SIZE = 256 * 1024  # 256kb. held in RAM at a time while streaming a download.
 DRIVE_RESERVE_BYTES = 2_000_000_000  # Never fill a drive past this much free space.
 DRIVE_BLOCK_SIZE = 256 * 1024 * 1024  # 256 mb. Controls how big blocks of a file are before moving to a new drive
@@ -57,17 +56,24 @@ class errors:
     class untrusted_drive(Exception):
         def __init__(self, *args):
             super().__init__(*args)
+    class not_root(Exception):
+        def __init__(self, *args):
+            super().__init__(*args)
 
 class drive:
     def __init__(self, drive_uuid: str):
         self.uuid = drive_uuid
         self.data = helpers.get_drive_data(drive_uuid)
+        self.issues = []
 
         if not self.data:
             raise errors.DriveNotFound()
 
         if not self.data.trustworthy:
-            raise errors.untrusted_drive()
+            self.issues.append(
+                "This drive is not trusted by Netdrive due to drive health issues, and should be replaced. "
+                "If this is in error, mark the drive as 'ignore smartctl' in netdrive config."
+            )
 
         if self.data.label:
             self.label = self.data.label
@@ -76,23 +82,30 @@ class drive:
             success = self.set_label(self.label)
             if not success:
                 logging.warning(f"Failed to auto-create a drive label for drive {drive_uuid}.")
-
-        self.issues = []
+        
         self.path = self.data.directory
         self.machine = machine(self.data.machine_id)
 
         # Run a smartctl health check if the program is running as root
         if IS_ROOT:
-            # Find the drive that holds this folder
-            block_device_name = subprocess.check_output([
-                "findmnt", "-no", "SOURCE", "--target", self.path
-            ], text=True).strip()
-            parent_device = subprocess.check_output([
-                "lsblk", "-no", "PKNAME", block_device_name
-            ], text=True).strip()
-            del block_device_name
+            health_test = self.smart_self_test()
+            for warning_flag in ['electrical', 'servo', 'failure', 'read']:
+                if warning_flag in health_test.status:
+                    self.issues.append(f"Drive self-test for {health_test.device} has failed, replace that drive very soon!")
+                    # Mark the drive as untrustworthy if its currently trusted.
+                    if self.data.trustworthy is True:
+                        with get_session() as session:
+                            record = (
+                                session.query(tables.drive_record)
+                                .filter(tables.drive_record.identifier == self.uuid)
+                                .one_or_none()
+                            )
+                            if not record:
+                                raise errors.DriveNotFound()
 
-            # TODO: have this check the self-test on smartctl
+                            record.trustworthy = False
+                            session.commit()
+                    break  # Don't mark the drive untrustworthy twice if two things failed
 
         # Ensure that the drive path exists.
         self.path_exists = self.check_directory_exists()
@@ -110,6 +123,77 @@ class drive:
         """
         success = drives.delete_drive(self.uuid)
         return success
+
+    def smart_self_test(self) -> drive._test_result:
+        if IS_ROOT:
+            # Find the drive that holds this folder
+            block_device_name = subprocess.check_output([
+                "findmnt", "-no", "SOURCE", "--target", self.path
+            ], text=True).strip()
+            parent_device = subprocess.check_output([
+                "lsblk", "-no", "PKNAME", block_device_name
+            ], text=True).strip()
+            del block_device_name
+
+            self_tests = subprocess.run(
+                ["smartctl", "-l", "selftest", f"/dev/{parent_device}"],
+                capture_output=True, text=True
+            )
+            all_lines = self_tests.stdout.splitlines()[::-1]  # Get the list, and reverse it in order.
+            # Find what the latest test is
+            test_result = None
+            for line in all_lines:
+                # All lines detailing tests start with # in smartctl.
+                if not line.startswith("#"):
+                    continue
+                # We're scanning in reverse order of lines, so the latest tests should come up first.
+                # Take the first line that is for a test starting with a hash
+                test_no_start_i = 2  # The index for where the number of the test starts.
+                test_no_end_i = line.find("  ", test_no_start_i)
+                test_number = int(line[test_no_start_i:test_no_end_i].strip())
+
+                test_desc_start_i = test_no_end_i + 2
+                test_desc_end_i = line.find("    ", test_desc_start_i)
+                test_desc = line[test_desc_start_i:test_desc_end_i]
+
+                test_status_start_i = test_desc_end_i + 4
+                test_status_end_i = line.find("       ", test_status_start_i)
+                test_status = line[test_status_start_i:test_status_end_i]
+                break  # Exit after checking the latest entry
+            else:
+                #  There are no tests to check
+                result = drive._test_result(
+                    number=-1,
+                    desc="No tests done",
+                    status="no error",
+                    device=parent_device
+                )
+                # Schedule that one be done
+                test = subprocess.run(
+                    ["smartctl", "-t", "long", f"/dev/{parent_device}"],
+                    capture_output=True,
+                    text=True
+                )
+                if test.returncode != 0:
+                    self.issues.append(f"Failed to schedule SMART self-test for /dev/{parent_device}: {test.stderr}")
+                return result
+
+            test_result = drive._test_result(
+                number=test_number,
+                desc=test_desc,
+                status=test_status.lower(),
+                device=parent_device,
+            )
+            return test_result
+        else:
+            raise errors.not_root()
+
+    class _test_result():
+        def __init__(self, number, desc, status, device):
+            self.number = number
+            self.description = desc
+            self.status = status
+            self.device = device  # Device is the OS name for the drive, eg, /dev/sda
 
     async def evacuate(self):
         """

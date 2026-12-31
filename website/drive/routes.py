@@ -27,7 +27,8 @@ templates = Jinja2Templates(env=env)
 async def show_page(request: Request, drive_id:str):
     all_drives = drives.get_drives(
         allow_parity_drives=True,
-        allow_replication_drives=True
+        allow_replication_drives=True,
+        allow_untrusted=True
     )
     drive = storage.drive(drive_id)
 
