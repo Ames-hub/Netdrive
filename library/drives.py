@@ -53,7 +53,13 @@ def delete_drive(drive_id:str) -> bool:
         session.commit()
     return True
     
-def get_drives(allow_parity_drives:bool=False, allow_replication_drives:bool=False, exclude:list[str]=[]) -> list[storage.drive]:
+def get_drives(
+        allow_parity_drives:bool=False,
+        allow_replication_drives:bool=False,
+        exclude:list[str]=[],
+        allow_untrusted:bool=False
+    ) -> list[storage.drive]:
+    
     with get_session() as session:
         records = session.query(tables.drive_record)
         
@@ -61,6 +67,8 @@ def get_drives(allow_parity_drives:bool=False, allow_replication_drives:bool=Fal
             records = records.filter(tables.drive_record.parity == False)
         if not allow_replication_drives:
             records = records.filter(tables.drive_record.replication == False)
+        if not allow_untrusted:
+            records = records.filter(tables.drive_record.trustworthy == True)
 
         for drive_id in exclude:
             records = records.filter(tables.drive_record.identifier != drive_id)

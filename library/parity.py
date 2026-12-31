@@ -172,7 +172,8 @@ class parityfile:
         for group, start in enumerate(range(0, len(parts), DATA_BLOCKS)):
             blocks = []
             for part in parts[start:start + DATA_BLOCKS]:
-                data = storage.drive(part.location).read(
+                parts_drive = storage.drive(part.location)
+                data = parts_drive.read(
                     file_id=self.file_id, sequence_id=part.sequence_number
                 )
                 if not data:

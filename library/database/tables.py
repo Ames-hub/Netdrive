@@ -69,9 +69,10 @@ class drive_record(Base):
     replication: Mapped[bool] = mapped_column(Boolean, default=False)
     # Whether or not the drive is used for data parity
     parity: Mapped[bool] = mapped_column(Boolean, default=False)
-    # TODO: Make the code obey this variable.
     max_usage: Mapped[int] = mapped_column(Integer, default=100, nullable=False)  # Measured in percentage
     label: Mapped[str] = mapped_column(Text, nullable=True, default=None, unique=True)
+    # A flag that, when set false, gets the drive treated differently.
+    trustworthy: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class machine_record(Base):
     __tablename__ = "machine_records"

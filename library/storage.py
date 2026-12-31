@@ -2,6 +2,7 @@ from sqlalchemy.exc import OperationalError, IntegrityError
 from library.database.manage import get_session
 from library.database import tables
 from library import helpers, drives
+import subprocess
 import threading
 import requests
 import secrets
@@ -16,6 +17,7 @@ import os
 ROOT_DIR = helpers.get_root_dir()
 config_dir = os.path.join(ROOT_DIR, "settings.json")
 local_machine_id = helpers.get_local_machine_id()
+IS_ROOT = os.geteuid() == 0
 
 # TODO: Benchmark write speeds at different block sizes.
 STREAM_BLOCK_SIZE = 256 * 1024  # 256kb. held in RAM at a time while streaming a download.
@@ -52,6 +54,9 @@ class errors:
     class NoAvailableDrives(Exception):
         def __init__(self, *args):
             super().__init__(*args)
+    class untrusted_drive(Exception):
+        def __init__(self, *args):
+            super().__init__(*args)
 
 class drive:
     def __init__(self, drive_uuid: str):
@@ -60,6 +65,9 @@ class drive:
 
         if not self.data:
             raise errors.DriveNotFound()
+
+        if not self.data.trustworthy:
+            raise errors.untrusted_drive()
 
         if self.data.label:
             self.label = self.data.label
@@ -73,6 +81,19 @@ class drive:
         self.path = self.data.directory
         self.machine = machine(self.data.machine_id)
 
+        # Run a smartctl health check if the program is running as root
+        if IS_ROOT:
+            # Find the drive that holds this folder
+            block_device_name = subprocess.check_output([
+                "findmnt", "-no", "SOURCE", "--target", self.path
+            ], text=True).strip()
+            parent_device = subprocess.check_output([
+                "lsblk", "-no", "PKNAME", block_device_name
+            ], text=True).strip()
+            del block_device_name
+
+            # TODO: have this check the self-test on smartctl
+
         # Ensure that the drive path exists.
         self.path_exists = self.check_directory_exists()
 
@@ -81,7 +102,7 @@ class drive:
         self.determine_open_space()
         
         if self.available_bytes <= DRIVE_RESERVE_BYTES:
-            self.issues.append("Drive out of space")
+            self.issues.append("Drive below minimum reserved space")
 
     def destroy(self):
         """
@@ -103,7 +124,7 @@ class drive:
                     .all()
                 )
 
-            all_drives = drives.get_drives(exclude=[self.uuid])
+            all_drives = drives.get_drives(exclude=[self.uuid], allow_untrusted=True)
             if not all_drives:
                 raise errors.NoAvailableDrives()
 
@@ -143,6 +164,12 @@ class drive:
         if self.machine.identifier == local_machine_id:
             directory_exists = os.path.exists(self.data.directory)
             self.path_exists = directory_exists
+            if not directory_exists:
+                logging.warning(f"Drive path for drive {self.uuid} does not exist! Creating it now.")
+                try:
+                    os.makedirs(self.path)
+                except (PermissionError, OSError):
+                    logging.warning(f"Failed to create directory at {self.path} for drive {self.uuid}")
             return directory_exists
         else:
             try:
@@ -153,6 +180,7 @@ class drive:
                 )
                 if response.content != "exists" and response.status_code != 200:
                     # TODO: Make this have the directory auto-create (if the user configured it to do so and the drive directory should exist)
+                    logging.warning(f"Machine {self.machine.identifier} reports that drive path does not exist.")
                     self.issues.append("Drive's directory does not exist.")
                     self.path_exists = False
                     return False
@@ -199,6 +227,7 @@ class drive:
         self.unwritten_bytes = 0  # What can actually be written right now
 
         if not self.path_exists:
+            logging.warning(f"Path '{self.path}' for drive {self.uuid} does not exist, setting all byte availability data to 0.")
             # Can't let the function run beyond here if the path doesn't exist, or the function crashes.
             self.total_allowed_bytes = 0
             self.low_storage = True
