@@ -1,14 +1,10 @@
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from datetime import datetime, timezone, timedelta
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from cryptography.x509.oid import NameOID
+from fastapi import FastAPI, Request
 from library.database import manage
-from cryptography import x509
+from datetime import datetime
 from datetime import datetime
 from library import helpers
-from fastapi import FastAPI
-from pathlib import Path
 import importlib
 import logging
 import asyncio
@@ -41,6 +37,11 @@ loaded_routers = set()
 mounted_statics = set()
 checked_route_modules = set()
 loaded_middlewares = set()
+
+@fastapp.get("/")
+async def root_route(request: Request):
+    # TODO: Make this send you to login if you're not logged in
+    return RedirectResponse("/dash")
 
 for root, dirs, files in os.walk(modules_dir):
     rel_path = os.path.relpath(root, modules_dir)
@@ -95,65 +96,13 @@ for root, dirs, files in os.walk(modules_dir):
                 exc_info=err
             )
 
-def generate_self_signed_cert(
-    key_path: str = "certs/private.key",
-    cert_path: str = "certs/public.pem",
-):
-    # Generate private key
-    private_key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=2048,
-    )
-
-    # Certificate identity
-    subject = issuer = x509.Name([
-        x509.NameAttribute(NameOID.COUNTRY_NAME, "AU"),
-        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "WebApp"),
-        x509.NameAttribute(NameOID.COMMON_NAME, "localhost"),
-    ])
-
-    # Create self-signed certificate
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(issuer)
-        .public_key(private_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(datetime.now(timezone.utc))
-        .not_valid_after(datetime.now(timezone.utc) + timedelta(days=365))
-        .add_extension(
-            x509.SubjectAlternativeName([
-                x509.DNSName("localhost"),
-                x509.IPAddress(__import__("ipaddress").ip_address("127.0.0.1")),
-            ]),
-            critical=False,
-        )
-        .sign(private_key, hashes.SHA256())
-    )
-
-    # Save private key
-    Path(key_path).write_bytes(
-        private_key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
-    )
-
-    # Save certificate
-    Path(cert_path).write_bytes(
-        certificate.public_bytes(serialization.Encoding.PEM)
-    )
-
-    return key_path, cert_path
-
 def run_website():
     app_port = settings["app-port"]
     if settings["use-ssl"]:
         private_key_path = "certs/private.key"
         public_key_path = "certs/public.pem"
         if not os.path.exists(private_key_path) or not os.path.exists(public_key_path):
-            generate_self_signed_cert(key_path=private_key_path, cert_path=public_key_path)
+            helpers.generate_self_signed_cert(key_path=private_key_path, cert_path=public_key_path)
             logging.info("Generated self-signed certificates")
 
         config = uvicorn.Config(

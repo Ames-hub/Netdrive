@@ -3,6 +3,7 @@ from fastapi.responses import HTMLResponse
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from library import storage
+import logging
 import os
 
 router = APIRouter()
@@ -17,9 +18,11 @@ class directory_check(BaseModel):
 @router.post("/directory-exists")
 async def check_dir(request: Request, data: directory_check):
     path_exists = os.path.exists(data.path)
-    if not path_exists:
+    if path_exists:
         return HTMLResponse("exists", 200)
     else:
+        # Note: If you see in the console that the route supposedly can't be found, that's not the case, its just this returning a 404.
+        # Don't be fooled twice.
         return HTMLResponse("doesn't exist", 404)
 
 @router.post("/evacuate-drive/{drive_id}")

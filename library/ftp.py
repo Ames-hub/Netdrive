@@ -6,7 +6,7 @@ It pulls together what the file system would look like if it were a traditional 
 and shows the FTP Peer those files and folders.
 """
 
-from pyftpdlib.handlers import FTPHandler, DTPHandler
+from pyftpdlib.handlers import FTPHandler, DTPHandler, TLS_FTPHandler, TLS_DTPHandler
 from pyftpdlib.authorizers import DummyAuthorizer
 from library.database.manage import get_session
 from pyftpdlib.servers import ThreadedFTPServer
@@ -17,6 +17,7 @@ from library.files import file_record
 from library.database import tables
 from pyftpdlib.log import logger
 from datetime import datetime
+from library import helpers
 from sqlalchemy import or_
 import mimetypes
 import posixpath
@@ -41,7 +42,7 @@ FTP_PASSIVE_PORTS = range(30000, 30100)
 # Where in-progress uploads are kept on disk. None means the system temp folder.
 # Every upload needs as much free space here as the size of the file.
 UPLOAD_TEMP_DIR = None
-
+settings = helpers.ensure_json_values()
 
 class upload_buffer(io.RawIOBase):
     """
@@ -970,7 +971,7 @@ class NetdriveFilesystem(AbstractedFS):
 # FTP server
 # =============================================================
 
-class NetdriveDTPHandler(DTPHandler):
+class NetdriveDTPHandler(TLS_DTPHandler if settings['use-ssl'] else DTPHandler):
     """
     Handles the data connection for each transfer. For uploads, it saves the
     file to Netdrive before pyftpdlib tells the client the transfer worked,
@@ -1017,7 +1018,7 @@ class NetdriveDTPHandler(DTPHandler):
 
         super().close()
 
-class NetdriveFTPHandler(FTPHandler):
+class NetdriveFTPHandler(TLS_FTPHandler if settings['use-ssl'] else FTPHandler):
 
     abstracted_fs = NetdriveFilesystem
     dtp_handler = NetdriveDTPHandler
@@ -1055,7 +1056,6 @@ def start_server():
 
     authorizer = DummyAuthorizer()
 
-    # One shared account with full access.
     authorizer.add_user(
         FTP_USERNAME,
         FTP_PASSWORD,
@@ -1063,22 +1063,35 @@ def start_server():
         perm="elradfmwMT"
     )
 
-    NetdriveFTPHandler.authorizer = authorizer
+    # Select the appropriate handler.
+    handler = NetdriveFTPHandler
 
-    # Configure passive FTP ports.
-    NetdriveFTPHandler.passive_ports = FTP_PASSIVE_PORTS
+    handler.authorizer = authorizer
+    handler.passive_ports = FTP_PASSIVE_PORTS
+
+    if settings['use-ssl']:
+        helpers.generate_self_signed_cert(
+            cert_path="certs/ftp.crt",
+            key_path="certs/ftp.key"
+        )
+        handler.certfile = "certs/ftp.crt"
+        handler.keyfile = "certs/ftp.key"
+
+        handler.tls_control_required = True
+        handler.tls_data_required = True
 
     server = ThreadedFTPServer(
         (FTP_HOST, FTP_PORT),
-        NetdriveFTPHandler
+        handler
     )
 
-    print("Netdrive FTP Server")
+    protocol = "FTPS" if settings['use-ssl'] else "FTP"
+
+    print(f"Netdrive {protocol} Server")
     print("-------------------")
     print(f"Address:   {FTP_HOST}")
     print(f"Port:      {FTP_PORT}")
     print(f"Username:  {FTP_USERNAME}")
-    print(f"Password:  {FTP_PASSWORD}")
     print("-------------------")
     print("Waiting for connections...")
 
@@ -1086,7 +1099,7 @@ def start_server():
         server.serve_forever()
 
     except KeyboardInterrupt:
-        print("\nShutting down Netdrive FTP Server...")
+        print(f"\nShutting down Netdrive {protocol} Server...")
 
     finally:
         server.close_all()

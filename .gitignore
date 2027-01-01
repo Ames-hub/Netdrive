@@ -5,3 +5,4 @@ __pycache__
 fs
 fsparity
 netdrive.sqlite
+certs

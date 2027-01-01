@@ -11,6 +11,7 @@ import queue
 
 last_run = datetime.min
 run_counts = 250
+# How many parts a file is split into while generating parity.
 DATA_BLOCKS = 4
 
 repair_queue = queue.SimpleQueue()
@@ -149,6 +150,22 @@ class parityfile:
 
     def get_parity_enabled(self) -> bool:
         return self.parity_drive_count > 0  # Parity enabled if drive count > 0
+
+    def delete(self):
+        with get_session() as session:
+            records = (
+                session.query(tables.parity_record)
+                .filter(tables.parity_record.file_id == self.file_id)
+                .all()
+            )
+            for file in records:
+                try:
+                    drive = storage.drive(file.location)
+                    drive.delete(file.parity_id, file.sequence_number)
+                except storage.errors.DriveNotFound:
+                    pass
+                session.delete(file)
+        return True
     
     def create_parity(self) -> bool:
         """

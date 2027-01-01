@@ -1,7 +1,8 @@
 from sqlalchemy.exc import OperationalError, IntegrityError
 from library.database.manage import get_session
+from library import helpers, drives, parity
 from library.database import tables
-from library import helpers, drives
+import cachetools
 import subprocess
 import threading
 import requests
@@ -22,6 +23,8 @@ IS_ROOT = os.geteuid() == 0
 STREAM_BLOCK_SIZE = 256 * 1024  # 256kb. held in RAM at a time while streaming a download.
 DRIVE_RESERVE_BYTES = 2_000_000_000  # Never fill a drive past this much free space.
 DRIVE_BLOCK_SIZE = 256 * 1024 * 1024  # 256 mb. Controls how big blocks of a file are before moving to a new drive
+
+existing_directories_cache = cachetools.TTLCache(60, 180)
 
 def gen_file_id():
     """ Generates a standardised uuid4 for a file ID """
@@ -244,7 +247,11 @@ class drive:
             else:
                 return False
 
-    def check_directory_exists(self):
+    def check_directory_exists(self, bypass_cache:bool=False):
+        cache = existing_directories_cache.get(self.data.directory, None)
+        if cache:
+            return cache
+
         if self.machine.identifier == local_machine_id:
             directory_exists = os.path.exists(self.data.directory)
             self.path_exists = directory_exists
@@ -252,8 +259,11 @@ class drive:
                 logging.warning(f"Drive path for drive {self.uuid} does not exist! Creating it now.")
                 try:
                     os.makedirs(self.path)
+                    directory_exists = True
                 except (PermissionError, OSError):
                     logging.warning(f"Failed to create directory at {self.path} for drive {self.uuid}")
+                    directory_exists = False
+            existing_directories_cache[self.data.directory] = directory_exists
             return directory_exists
         else:
             try:
@@ -263,6 +273,7 @@ class drive:
                     json={"path": self.data.directory}
                 )
                 if response.content != "exists" and response.status_code != 200:
+                    existing_directories_cache[self.data.directory] = False
                     # TODO: Make this have the directory auto-create (if the user configured it to do so and the drive directory should exist)
                     logging.warning(f"Machine {self.machine.identifier} reports that drive path does not exist.")
                     self.issues.append("Drive's directory does not exist.")
@@ -273,6 +284,7 @@ class drive:
                 logging.warning(f"Error determining if drive directory exists")
                 self.path_exists = False
                 return False
+            existing_directories_cache[self.data.directory] = True
             return True
 
     def set_label(self, label:str) -> bool:
@@ -374,7 +386,7 @@ class drive:
             )
         return record
 
-    def delete(self, file_id: str, sequence_id:int=None):
+    def delete(self, file_id: str, sequence_id:int=None, autoclean:bool=True):
         if self.machine.identifier == local_machine_id:
             try:
                 # Deletes all different parts for the file
@@ -388,23 +400,38 @@ class drive:
                     file_path = os.path.join(self.path, f"{file_id}-{sequence_id}")
                     os.remove(file_path)
                 self.determine_open_space()
+
+                if autoclean:
+                    # Just incase somewhere else didn't clean up the database, we do it here.
+                    with get_session() as session:
+                        pf = parity.parityfile(file_id)
+                        pf.delete()
+
+                        record = session.query(tables.file_record)
+                        record = record.filter(tables.file_record.identifier == file_id)
+                        record.delete()
+
+                        record = session.query(tables.part_record)
+                        record = record.filter(tables.part_record.file_id == file_id)
+                        record.delete()
+
                 return True
             except FileNotFoundError:
                 return True
             except OSError as err:
                 logging.error("OS Error attempting to delete file", exc_info=err)
                 return False
-
-        try:
-            response = requests.delete(
-                f"{self.machine.host}/chunk/{self.uuid}/{file_id}",
-                timeout=30
-            )
-            # TODO: Make this log if status code is not 200 or 404
-            return response.status_code in (200, 404)
-        except requests.RequestException as err:
-            logging.error("Error attempting to make remote machine delete file", exc_info=err)
-            return False
+        else:
+            try:
+                response = requests.delete(
+                    f"{self.machine.host}/chunk/{self.uuid}/{file_id}",
+                    timeout=30
+                )
+                # TODO: Make this log if status code is not 200 or 404
+                return response.status_code in (200, 404)
+            except requests.RequestException as err:
+                logging.error("Error attempting to make remote machine delete file", exc_info=err)
+                return False
 
     def read(self, file_id: str, sequence_id: int) -> bytes | bool:
         """
