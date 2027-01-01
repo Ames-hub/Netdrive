@@ -173,4 +173,6 @@ try:
     asyncio.run(server.serve())
 except KeyboardInterrupt:
     print("Shutdown signal detected, ending process.")
-    sys.exit(0)
+finally:
+    ftp.stop_server()
+    ftp_thread.join(timeout=5)

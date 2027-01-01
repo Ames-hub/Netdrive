@@ -43,6 +43,8 @@ FTP_PASSIVE_PORTS = range(30000, 30100)
 # Every upload needs as much free space here as the size of the file.
 UPLOAD_TEMP_DIR = None
 settings = helpers.ensure_json_values()
+# The running FTP server, so that other threads can stop it.
+server = None
 
 class upload_buffer(io.RawIOBase):
     """
@@ -1047,25 +1049,14 @@ class NetdriveFTPHandler(TLS_FTPHandler if settings['use-ssl'] else FTPHandler):
 
 def start_server():
     """
-    Responsible for configuring and running the FTP server. Creates the single
-    shared user account, attaches it and the passive port range to the handler,
-    starts a threaded FTP server on the configured host and port, and prints
-    the connection details. Runs until interrupted with Ctrl+C, then closes
-    all connections.
+    Configures and runs the FTP server until stop_server() is called.
     """
+    global server
 
     authorizer = DummyAuthorizer()
+    authorizer.add_user(FTP_USERNAME, FTP_PASSWORD, "/", perm="elradfmwMT")
 
-    authorizer.add_user(
-        FTP_USERNAME,
-        FTP_PASSWORD,
-        "/",
-        perm="elradfmwMT"
-    )
-
-    # Select the appropriate handler.
     handler = NetdriveFTPHandler
-
     handler.authorizer = authorizer
     handler.passive_ports = FTP_PASSIVE_PORTS
 
@@ -1076,17 +1067,12 @@ def start_server():
         )
         handler.certfile = "certs/ftp.crt"
         handler.keyfile = "certs/ftp.key"
-
         handler.tls_control_required = True
         handler.tls_data_required = True
 
-    server = ThreadedFTPServer(
-        (FTP_HOST, FTP_PORT),
-        handler
-    )
+    server = ThreadedFTPServer((FTP_HOST, FTP_PORT), handler)
 
     protocol = "FTPS" if settings['use-ssl'] else "FTP"
-
     print(f"Netdrive {protocol} Server")
     print("-------------------")
     print(f"Address:   {FTP_HOST}")
@@ -1095,11 +1081,17 @@ def start_server():
     print("-------------------")
     print("Waiting for connections...")
 
-    try:
-        server.serve_forever()
+    # TODO: Find out why the hell the program exiting on sigint causes clients to complain about improper TLS Shutdown.
+    server.serve_forever()
 
-    except KeyboardInterrupt:
-        print(f"\nShutting down Netdrive {protocol} Server...")
+def stop_server():
+    """
+    Closes every FTP connection and stops the server.
+    """
+    if server is None:
+        print("stop_server: there is no server to stop!", flush=True)
+        return
 
-    finally:
-        server.close_all()
+    print("Closing FTP sessions...", flush=True)
+    server.close_all()
+    print("FTP sessions closed.", flush=True)
